@@ -2,13 +2,19 @@ package com.catedra.app.data.ai
 
 import com.catedra.app.data.model.AiProvider
 import com.catedra.app.data.model.AppSettings
+import com.catedra.app.data.model.AudioOverviewStyle
 import com.catedra.app.data.model.ChatMessage
 import com.catedra.app.data.model.DocSection
 import com.catedra.app.data.model.FlashcardItem
+import com.catedra.app.data.model.GlossaryTerm
 import com.catedra.app.data.model.MessageRole
+import com.catedra.app.data.model.MindMapBranch
+import com.catedra.app.data.model.MindMapData
 import com.catedra.app.data.model.NoteCategory
+import com.catedra.app.data.model.PaperResult
 import com.catedra.app.data.model.QuizDifficulty
 import com.catedra.app.data.model.QuizQuestion
+import com.catedra.app.data.model.StudioArtifactType
 import com.catedra.app.data.model.StudyDocument
 import com.catedra.app.data.model.StudyNote
 import com.catedra.app.data.model.TeacherTone
@@ -29,6 +35,7 @@ data class TeacherReply(
     val content: String,
     val reasoning: String? = null,
     val citedLabels: List<String> = emptyList(),
+    val apaReferences: List<String> = emptyList(),
     val engineBadge: String
 )
 
@@ -57,23 +64,23 @@ class DocenteAiEngine {
     companion object {
         const val NVIDIA_BASE_URL = "https://integrate.api.nvidia.com/v1"
         const val NVIDIA_EMBED_MODEL = "nvidia/nemotron-3.5-embed-8b"
-        const val NVIDIA_EMBED_FALLBACK_MODEL = "nvidia/nemotron-3-embed-1b"
+        const val NVIDIA_EMBED_FALLBACK_MODEL = "nvidia/nemotron-3.5-embed-1b"
         const val NVIDIA_TRANSLATE_MODEL = "nvidia/riva-translate-4b-instruct-v2"
         const val NVIDIA_FAST_MODEL = "nvidia/nemotron-3.5-bolt-e4b"
+        const val NVIDIA_LIGHTNING_MODEL = "nvidia/nemotron-3.5-lightning-30b-a3b"
+        const val NVIDIA_OMNI_REASONING_MODEL = "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"
+        const val NVIDIA_ULTRA_CRITIQUE_MODEL = "nvidia/nemotron-3-ultra-550b-a55b"
 
         val CURATED_NVIDIA_CHAT_MODELS = listOf(
             "nvidia/nemotron-3.5-super-vl-120b-a12b",
             "nvidia/nemotron-3-ultra-550b-a55b",
-            "google/gemma-4-31b-it",
             "nvidia/nemotron-3.5-lightning-30b-a3b",
-            "nvidia/nemotron-3.5-bolt-e4b",
             "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
-            "moonshotai/kimi-k3.1-pro"
+            "nvidia/nemotron-3.5-bolt-e4b"
         )
 
         val CURATED_NVIDIA_VISION_MODELS = listOf(
-            "nvidia/nemotron-3.5-super-vl-120b-a12b",
-            "google/gemma-4-31b-it"
+            "nvidia/nemotron-3.5-super-vl-120b-a12b"
         )
 
         val CURATED_GEMINI_MODELS = listOf(
@@ -89,6 +96,10 @@ class DocenteAiEngine {
         sections: List<DocSection>,
         history: List<ChatMessage>,
         notes: List<StudyNote>,
+        glossary: List<GlossaryTerm> = emptyList(),
+        formalApaSources: List<PaperResult> = emptyList(),
+        formatApa7: ((PaperResult) -> String)? = null,
+        formatInTextApa7: ((PaperResult) -> String)? = null,
         userPrompt: String,
         attachedImageBase64: String? = null,
         focusSectionIndex: Int? = null
@@ -115,11 +126,30 @@ class DocenteAiEngine {
                 (activeProvider == AiProvider.NVIDIA_NIM ||
                     (settings.useNvidiaVisionSkill && settings.nvidiaApiKey.isNotBlank() && activeProvider != AiProvider.GEMINI))
 
+            val formattedApaList = if (formalApaSources.isNotEmpty() && formatApa7 != null) {
+                formalApaSources.map { formatApa7(it) }
+            } else {
+                emptyList()
+            }
+
+            val formalSourcesPromptBlock = if (formalApaSources.isNotEmpty() && formatApa7 != null) {
+                formalApaSources.mapIndexed { i, p ->
+                    val inText = formatInTextApa7?.invoke(p) ?: "(${p.authors.substringBefore(',')}, ${p.year ?: "s. f."})"
+                    val fullApa = formattedApaList[i]
+                    val abs = p.abstractText.take(360).ifBlank { "Fuente académica arbitrada (${p.source})." }
+                    "${i + 1}. Cita en texto: $inText\n   Referencia APA 7: $fullApa\n   Síntesis verificada: $abs"
+                }.joinToString("\n\n")
+            } else {
+                ""
+            }
+
             val systemPrompt = buildDocenteSystemPrompt(
                 document = document,
                 tone = settings.teacherTone,
                 documentContext = contextBuild.contextText,
-                notes = notes
+                notes = notes,
+                glossary = glossary,
+                formalApaContext = formalSourcesPromptBlock
             )
 
             val recentHistory = history
@@ -131,37 +161,39 @@ class DocenteAiEngine {
 
             when {
                 useNvidiaVision -> {
-                    val primaryVlm = settings.nvidiaVisionModel.ifBlank { CURATED_NVIDIA_VISION_MODELS.first() }
-                    val fallbackVlm = "google/gemma-4-31b-it"
-                    rawResponse = runCatching {
-                        callOpenAiCompatible(
-                            baseUrl = NVIDIA_BASE_URL,
-                            apiKey = settings.nvidiaApiKey,
-                            model = primaryVlm,
-                            systemPrompt = systemPrompt,
-                            history = recentHistory,
-                            userPrompt = userPrompt,
-                            imageBase64 = attachedImageBase64
-                        )
-                    }.getOrElse { firstErr ->
-                        if (primaryVlm != fallbackVlm) {
-                            callOpenAiCompatible(
-                                baseUrl = NVIDIA_BASE_URL,
-                                apiKey = settings.nvidiaApiKey,
-                                model = fallbackVlm,
-                                systemPrompt = systemPrompt,
-                                history = recentHistory,
-                                userPrompt = userPrompt,
-                                imageBase64 = attachedImageBase64
-                            )
-                        } else throw firstErr
-                    }
-                    badge = buildBadge("NVIDIA VLM", contextBuild.usedNvidiaRerank)
+                    val primaryVlm = settings.nvidiaVisionModel
+                        .takeIf { it.isNotBlank() && !it.contains("gemma-4") && !it.contains("gemma-3") }
+                        ?: CURATED_NVIDIA_VISION_MODELS.first()
+                    rawResponse = callOpenAiCompatible(
+                        baseUrl = NVIDIA_BASE_URL,
+                        apiKey = settings.nvidiaApiKey,
+                        model = primaryVlm,
+                        systemPrompt = systemPrompt,
+                        history = recentHistory,
+                        userPrompt = userPrompt,
+                        imageBase64 = attachedImageBase64
+                    )
+                    badge = buildBadge("NVIDIA VLM", contextBuild.usedNvidiaRerank, formattedApaList.isNotEmpty())
                 }
 
                 activeProvider == AiProvider.NVIDIA_NIM -> {
-                    val primaryModel = settings.nvidiaModel.ifBlank { CURATED_NVIDIA_CHAT_MODELS.first() }
-                    val fallbackModel = "nvidia/nemotron-3-ultra-550b-a55b"
+                    val configured = settings.nvidiaModel
+                        .takeIf { it.isNotBlank() && !it.contains("gemma") && !it.contains("kimi") }
+                        ?: CURATED_NVIDIA_CHAT_MODELS.first()
+                    // Ruteo pedagógico inteligente: usa Ultra 550B para defensa de examen o crítica epistémica profunda cuando el usuario dejó el modelo estándar
+                    val wantsDeepCritique = settings.teacherTone == TeacherTone.EXAMEN_RIGUROSO ||
+                        userPrompt.contains("crítica rigurosa", true) ||
+                        userPrompt.contains("debate académico", true)
+                    val primaryModel = if (wantsDeepCritique && configured == CURATED_NVIDIA_CHAT_MODELS.first() && attachedImageBase64 == null) {
+                        NVIDIA_ULTRA_CRITIQUE_MODEL
+                    } else {
+                        configured
+                    }
+                    val fallbackModel = if (primaryModel == NVIDIA_ULTRA_CRITIQUE_MODEL) {
+                        CURATED_NVIDIA_CHAT_MODELS.first()
+                    } else {
+                        NVIDIA_LIGHTNING_MODEL
+                    }
                     rawResponse = runCatching {
                         callOpenAiCompatible(
                             baseUrl = NVIDIA_BASE_URL,
@@ -172,21 +204,19 @@ class DocenteAiEngine {
                             userPrompt = userPrompt,
                             imageBase64 = attachedImageBase64
                         )
-                    }.getOrElse { firstErr ->
-                        if (primaryModel != fallbackModel && (firstErr.message?.contains("404") == true || firstErr.message?.contains("400") == true)) {
-                            callOpenAiCompatible(
-                                baseUrl = NVIDIA_BASE_URL,
-                                apiKey = settings.nvidiaApiKey,
-                                model = fallbackModel,
-                                systemPrompt = systemPrompt,
-                                history = recentHistory,
-                                userPrompt = userPrompt,
-                                imageBase64 = attachedImageBase64
-                            )
-                        } else throw firstErr
+                    }.getOrElse {
+                        callOpenAiCompatible(
+                            baseUrl = NVIDIA_BASE_URL,
+                            apiKey = settings.nvidiaApiKey,
+                            model = fallbackModel,
+                            systemPrompt = systemPrompt,
+                            history = recentHistory,
+                            userPrompt = userPrompt,
+                            imageBase64 = attachedImageBase64
+                        )
                     }
-                    val shortModel = primaryModel.substringAfterLast('/').take(26)
-                    badge = buildBadge("NVIDIA $shortModel", contextBuild.usedNvidiaRerank)
+                    val shortModel = primaryModel.substringAfterLast('/').take(24)
+                    badge = buildBadge("NVIDIA $shortModel", contextBuild.usedNvidiaRerank, formattedApaList.isNotEmpty())
                 }
 
                 activeProvider == AiProvider.GEMINI -> {
@@ -199,7 +229,7 @@ class DocenteAiEngine {
                         userPrompt = userPrompt,
                         imageBase64 = attachedImageBase64
                     )
-                    badge = buildBadge(model, contextBuild.usedNvidiaRerank)
+                    badge = buildBadge(model, contextBuild.usedNvidiaRerank, formattedApaList.isNotEmpty())
                 }
 
                 else -> {
@@ -217,7 +247,7 @@ class DocenteAiEngine {
                         userPrompt = userPrompt,
                         imageBase64 = attachedImageBase64
                     )
-                    badge = buildBadge(settings.openAiModel, contextBuild.usedNvidiaRerank)
+                    badge = buildBadge(settings.openAiModel, contextBuild.usedNvidiaRerank, formattedApaList.isNotEmpty())
                 }
             }
 
@@ -226,6 +256,7 @@ class DocenteAiEngine {
                 content = rawResponse.first.trim(),
                 reasoning = rawResponse.second?.trim()?.takeIf { it.isNotBlank() },
                 citedLabels = citations,
+                apaReferences = formattedApaList,
                 engineBadge = badge
             )
         }
@@ -486,12 +517,133 @@ class DocenteAiEngine {
     }
 
     /**
-     * Genera una Guía de Estudio completa estilo NotebookLM (Esquema, Preguntas de ensayo + Pauta, Glosario citado).
+     * Genera el Glosario Técnico y Terminológico del documento (estilo NotebookLM + Cátedra Universitaria):
+     * define cada término según el autor en el texto, su sentido en la disciplina y trampas frecuentes.
      */
-    suspend fun generateStudyGuide(
+    suspend fun generateDocumentGlossary(
+        settings: AppSettings,
+        document: StudyDocument,
+        sections: List<DocSection>,
+        termCount: Int = 12
+    ): Result<List<GlossaryTerm>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val active = resolveEffectiveProvider(settings)
+            val count = termCount.coerceIn(6, 20)
+            val ctx = buildDocumentContext(
+                provider = active,
+                settings = settings,
+                document = document,
+                sections = sections,
+                userPrompt = "definiciones, terminología técnica, vocabulario especializado, conceptos centrales y distinciones",
+                focusSectionIndex = null,
+                useNvidiaRerank = false
+            ).contextText.take(38_000)
+
+            val sys = """
+                Eres un lexicógrafo y pedagogo universitario especialista en "${document.title}".
+                Extrae los $count términos técnicos, conceptos clave y nociones especializadas más importantes del documento.
+                Para cada término entrega claridad total:
+                - "term": Nombre exacto del concepto o término técnico.
+                - "definitionInDoc": Cómo lo define o emplea específicamente el documento.
+                - "disciplinaryContext": Qué significa dentro de la disciplina académica general o tradición teórica.
+                - "confusionWarning": Con qué término cotidiano o concepto parecido suele confundirse y cómo distinguirlos.
+                - "relatedTerms": 2 o 3 conceptos conectados del mismo texto.
+                - "citation": Etiqueta exacta de sección o página (ej. "Pág. 3", "Sección 2").
+
+                Responde ÚNICAMENTE con un JSON array válido sin texto adicional:
+                [
+                  {
+                    "term": "Término",
+                    "definitionInDoc": "Sentido preciso en el documento",
+                    "disciplinaryContext": "Marco conceptual en la disciplina",
+                    "confusionWarning": "No confundir con...",
+                    "relatedTerms": ["Concepto A", "Concepto B"],
+                    "citation": "Pág. X"
+                  }
+                ]
+            """.trimIndent()
+
+            // En NVIDIA NIM usamos Lightning 30B (~450 ms) con respaldo al modelo principal para máxima velocidad
+            val raw = if (active == AiProvider.NVIDIA_NIM && settings.nvidiaApiKey.isNotBlank()) {
+                runCatching {
+                    callOpenAiCompatible(
+                        baseUrl = NVIDIA_BASE_URL,
+                        apiKey = settings.nvidiaApiKey,
+                        model = NVIDIA_LIGHTNING_MODEL,
+                        systemPrompt = sys,
+                        history = emptyList(),
+                        userPrompt = "Documento:\n$ctx",
+                        imageBase64 = null,
+                        maxTokens = 6144
+                    ).first
+                }.getOrElse {
+                    callSimpleCompletion(active, settings, sys, "Documento:\n$ctx", maxTokens = 8192)
+                }
+            } else {
+                callSimpleCompletion(active, settings, sys, "Documento:\n$ctx", maxTokens = 8192)
+            }
+            val parsed = parseGlossaryJson(raw)
+            if (parsed.isEmpty()) error("No se pudo construir el glosario técnico. Intenta nuevamente.")
+            parsed
+        }
+    }
+
+    /**
+     * Genera un Mapa Conceptual Jerárquico interactivo (estilo Mind Map de NotebookLM)
+     * con tesis central, ramas temáticas, subconceptos y citas clicables.
+     */
+    suspend fun generateMindMap(
         settings: AppSettings,
         document: StudyDocument,
         sections: List<DocSection>
+    ): Result<MindMapData> = withContext(Dispatchers.IO) {
+        runCatching {
+            val active = resolveEffectiveProvider(settings)
+            val ctx = buildDocumentContext(
+                provider = active,
+                settings = settings,
+                document = document,
+                sections = sections,
+                userPrompt = "estructura jerárquica, tesis central, ejes temáticos, subtemas y relaciones conceptuales",
+                focusSectionIndex = null,
+                useNvidiaRerank = false
+            ).contextText.take(36_000)
+
+            val sys = """
+                Construye un Mapa Conceptual jerárquico estilo NotebookLM sobre "${document.title}".
+                Responde ÚNICAMENTE con un JSON object válido con esta estructura exacta:
+                {
+                  "centralTopic": "Tema central conciso",
+                  "centralThesis": "Tesis o propósito medular del documento en 1-2 oraciones",
+                  "branches": [
+                    {
+                      "id": "b1",
+                      "title": "Eje o rama principal",
+                      "summary": "Explicación sintética del eje",
+                      "subconcepts": ["Subconcepto 1", "Subconcepto 2", "Subconcepto 3"],
+                      "citation": "Pág. X"
+                    }
+                  ]
+                }
+                Incluye entre 4 y 6 ramas principales bien diferenciadas.
+            """.trimIndent()
+
+            val raw = callSimpleCompletion(active, settings, sys, "Documento:\n$ctx", maxTokens = 6144)
+            parseMindMapJson(raw, document.title)
+                ?: error("No se pudo estructurar el mapa conceptual. Intenta nuevamente.")
+        }
+    }
+
+    /**
+     * Genera cualquiera de los 5 artefactos académicos de Studio estilo NotebookLM + Gemini LearnLM:
+     * Guía de Estudio, Briefing Ejecutivo, Preguntas Frecuentes (FAQ), Cronología/Secuencia y Crítica/Debate APA 7.
+     */
+    suspend fun generateStudioArtifact(
+        settings: AppSettings,
+        document: StudyDocument,
+        sections: List<DocSection>,
+        artifactType: StudioArtifactType = StudioArtifactType.GUIA_ESTUDIO,
+        formalApaReferencesBlock: String = ""
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             val active = resolveEffectiveProvider(settings)
@@ -500,37 +652,105 @@ class DocenteAiEngine {
                 settings = settings,
                 document = document,
                 sections = sections,
-                userPrompt = "estructura global, tesis, conceptos clave, glosario, argumentos y preguntas de ensayo",
+                userPrompt = "estructura global, tesis, conceptos clave, glosario, cronología, evidencias y debate crítico",
                 focusSectionIndex = null,
                 useNvidiaRerank = false
             ).contextText.take(40_000)
 
-            val sys = """
-                Genera una Guía de Estudio académica estilo NotebookLM en español sobre "${document.title}".
-                Incluye estas 4 secciones claras en Markdown ligero, citando siempre [Pág. X] / [Sección X]:
-                ## 1. Mapa de Ideas Clave
-                (Síntesis estructurada de la tesis y los argumentos principales)
-                ## 2. Glosario de Términos Esenciales
-                (6 a 8 conceptos clave definidos según el autor, con cita)
-                ## 3. Preguntas de Desarrollo / Ensayo (de fácil a complejo)
-                (4 preguntas profundas con una breve pauta de qué debería cubrir una buena respuesta)
-                ## 4. Trampas de Lectura / Errores Frecuentes
-                (3 malentendidos comunes al estudiar este texto y cómo evitarlos)
-            """.trimIndent()
+            val formatSpec = when (artifactType) {
+                StudioArtifactType.GUIA_ESTUDIO -> """
+                    Genera una **Guía de Estudio Integral** estilo NotebookLM sobre "${document.title}", citando siempre [Pág. X] / [Sección X]:
+                    ## 1. Mapa de Ideas y Tesis Central
+                    ## 2. Terminología Esencial (según el autor)
+                    ## 3. Preguntas de Desarrollo (de Fácil a Complejo, con pauta breve)
+                    ## 4. Errores Frecuentes de Comprensión y Cómo Evitarlos
+                """.trimIndent()
 
-            callSimpleCompletion(active, settings, sys, "Contenido del documento:\n$ctx", maxTokens = 8192).trim()
+                StudioArtifactType.BRIEFING -> """
+                    Genera un **Briefing Ejecutivo Académico** (*Briefing Doc* estilo NotebookLM) sobre "${document.title}", citando [Pág. X]:
+                    ## 1. Propósito y Tesis Medular
+                    ## 2. Hallazgos y Argumentos Principales
+                    ## 3. Metodología, Datos o Evidencia Clave
+                    ## 4. Conclusiones e Implicancias Prácticas
+                """.trimIndent()
+
+                StudioArtifactType.FAQ -> """
+                    Genera las **8 Preguntas Clave (FAQ)** más importantes para dominar "${document.title}".
+                    Formula preguntas agudas que un estudiante o evaluador haría y respóndelas con claridad pedagógica y citas exactas [Pág. X].
+                """.trimIndent()
+
+                StudioArtifactType.CRONOLOGIA -> """
+                    Construye la **Línea de Tiempo o Secuencia Lógica** (*Timeline* estilo NotebookLM) de "${document.title}":
+                    - Si el texto narra hechos históricos o etapas empíricas, ordénalos cronológicamente con fechas/hitos y cita [Pág. X].
+                    - Si el texto es teórico o técnico, traza paso a paso la secuencia deductiva/argumental de principio a fin con cita [Pág. X].
+                """.trimIndent()
+
+                StudioArtifactType.DEBATE_CRITICO -> """
+                    Realiza un **Análisis Crítico y Debate Académico** sobre "${document.title}":
+                    ## 1. Solidez Argumental y Aportes del Texto [Pág. X]
+                    ## 2. Supuestos Implícitos, Limitaciones y Puntos Ciegos
+                    ## 3. Postura de Contrapunto ("Abogado del Diablo")
+                    ## 4. Diálogo con la Literatura Formal (Norma APA 7ª edición)
+                    Contrasta el texto con las fuentes formales verificadas adjuntas usando citas en el texto (Apellido, Año) y cierra con la lista **Referencias (APA 7ª ed.)** usando EXCLUSIVAMENTE las fuentes verificadas entregadas (sin inventar DOIs ni autores).
+                """.trimIndent()
+            }
+
+            val extraRefs = if (formalApaReferencesBlock.isNotBlank()) {
+                "\n\nFUENTES ACADÉMICAS FORMALES VERIFICADAS (REPOSITORIOS ARBITRADOS EN APA 7):\n$formalApaReferencesBlock"
+            } else ""
+
+            callSimpleCompletion(active, settings, formatSpec, "Contenido del documento:\n$ctx$extraRefs", maxTokens = 8192).trim()
         }
     }
 
+    suspend fun generateStudyGuide(
+        settings: AppSettings,
+        document: StudyDocument,
+        sections: List<DocSection>
+    ): Result<String> = generateStudioArtifact(settings, document, sections, StudioArtifactType.GUIA_ESTUDIO)
+
     /**
-     * Genera un guion hablado estilo "Audio Overview / Podcast Docente" (inspirado en NotebookLM)
-     * pensado para escucharse en voz alta sin formato Markdown rígido.
+     * Construye en <600 ms una consulta académica limpia para buscar literatura formal APA 7 sobre la duda actual.
+     */
+    suspend fun buildAcademicQueryForDialogue(
+        settings: AppSettings,
+        document: StudyDocument,
+        userPrompt: String
+    ): String = withContext(Dispatchers.IO) {
+        val cleanPrompt = userPrompt.trim()
+        if (cleanPrompt.length < 4) return@withContext document.title.take(70)
+        if (settings.nvidiaApiKey.isNotBlank()) {
+            val fast = runCatching {
+                callOpenAiCompatible(
+                    baseUrl = NVIDIA_BASE_URL,
+                    apiKey = settings.nvidiaApiKey,
+                    model = NVIDIA_FAST_MODEL,
+                    systemPrompt = "Devuelve UNA sola consulta académica breve (3 a 6 palabras clave técnicas, sin comillas ni explicación) para buscar artículos arbitrados con DOI sobre la consulta del estudiante en el contexto del documento.",
+                    history = emptyList(),
+                    userPrompt = "Documento: ${document.title}\nPregunta del estudiante: ${cleanPrompt.take(280)}",
+                    imageBase64 = null,
+                    maxTokens = 40
+                ).first.lineSequence().firstOrNull()?.trim()?.trim('"', '.', ' ').orEmpty()
+            }.getOrDefault("")
+            if (fast.length in 4..90) return@withContext fast
+        }
+        val tokens = tokenize("${document.title} $cleanPrompt")
+            .filter { it.length > 3 }
+            .distinct()
+            .take(5)
+        tokens.joinToString(" ").ifBlank { document.title.take(65) }
+    }
+
+    /**
+     * Genera un guion hablado estilo "Audio Overview" de NotebookLM en 3 estilos:
+     * PROFUNDO (inmersión conceptual), BREVE (repaso ejecutivo 60s) o CRITICA_DEBATE (dos miradas críticas).
      */
     suspend fun generateAudioOverviewScript(
         settings: AppSettings,
         document: StudyDocument,
         sections: List<DocSection>,
-        notes: List<StudyNote>
+        notes: List<StudyNote>,
+        style: AudioOverviewStyle = AudioOverviewStyle.PROFUNDO
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             val active = resolveEffectiveProvider(settings)
@@ -539,23 +759,31 @@ class DocenteAiEngine {
                 settings = settings,
                 document = document,
                 sections = sections,
-                userPrompt = "síntesis global, tesis central, argumentos, puntos críticos y conclusiones",
+                userPrompt = "síntesis global, tesis central, terminología clave, puntos críticos y conclusiones",
                 focusSectionIndex = null,
                 useNvidiaRerank = false
             ).contextText.take(40_000)
 
             val notesLine = if (notes.isEmpty()) "" else "\nNotas previas del estudiante:\n" + notes.take(8).joinToString("\n") { "- ${it.content}" }
 
+            val stylePrompt = when (style) {
+                AudioOverviewStyle.BREVE ->
+                    "Graba un Audio-Resumen BREVE (~1 minuto) directo al grano: idea central, 2 términos clave bien definidos y la conclusión esencial."
+                AudioOverviewStyle.CRITICA_DEBATE ->
+                    "Graba un Audio-Análisis de CRÍTICA Y DEBATE (~2 minutos): expón la tesis del autor, contrasta sus supuestos con posibles objeciones metodológicas o teóricas y plantea una pregunta abierta aguda."
+                AudioOverviewStyle.PROFUNDO ->
+                    "Graba una Inmersión Docente PROFUNDA (~2.5 minutos): contextualiza la obra, explica con claridad su terminología técnica, desarrolla los 3 pilares argumentales, advierte un error frecuente de interpretación y cierra con una pregunta metacognitiva."
+            }
+
             val sys = """
-                Eres un docente divulgador grabando un audio-resumen (estilo podcast de estudio NotebookLM) de unos 2 minutos
-                en español natural y fluido sobre "${document.title}".
-                REGLAS:
-                - Escribe texto corrido para ser escuchado en voz alta (SIN asteriscos, SIN viñetas, SIN tablas).
-                - Menciona naturalmente las páginas o secciones clave (ej. "en la página cuatro el autor sostiene...").
-                - Incluye: 1) De qué trata y por qué importa, 2) Los 3 pilares conceptuales, 3) Un error común al leer este texto, 4) Una pregunta crítica final para reflexionar.
+                Eres un pedagogo universitario grabando un Audio-Resumen estilo NotebookLM en español natural y cálido sobre "${document.title}".
+                $stylePrompt
+                REGLAS PARA LECTURA EN VOZ ALTA:
+                - Escribe texto corrido natural para ser narrado (SIN asteriscos, SIN viñetas, SIN símbolos Markdown ni tablas).
+                - Menciona fluidamente las páginas o secciones (ej. "en la página tres el autor introduce el término...").
             """.trimIndent()
 
-            callSimpleCompletion(active, settings, sys, "Documento:\n$ctx$notesLine").trim()
+            callSimpleCompletion(active, settings, sys, "Documento:\n$ctx$notesLine", maxTokens = 4096).trim()
         }
     }
 
@@ -698,6 +926,75 @@ class DocenteAiEngine {
             )
         }
         return out
+    }
+
+    internal fun parseGlossaryJson(raw: String): List<GlossaryTerm> {
+        val objects = extractJsonObjectsResilient(raw)
+        val out = mutableListOf<GlossaryTerm>()
+        for (obj in objects) {
+            val term = obj.optString("term", "").trim()
+            val defDoc = obj.optString("definitionInDoc", "").trim()
+            if (term.isBlank() || defDoc.isBlank()) continue
+            val relArr = obj.optJSONArray("relatedTerms")
+            val rel = mutableListOf<String>()
+            if (relArr != null) {
+                for (k in 0 until relArr.length()) {
+                    val s = relArr.optString(k, "").trim()
+                    if (s.isNotBlank()) rel.add(s)
+                }
+            }
+            out.add(
+                GlossaryTerm(
+                    term = term,
+                    definitionInDoc = defDoc,
+                    disciplinaryContext = obj.optString("disciplinaryContext", "").trim(),
+                    confusionWarning = obj.optString("confusionWarning", "").trim(),
+                    relatedTerms = rel,
+                    citationRef = obj.optString("citation", "").trim()
+                )
+            )
+        }
+        return out
+    }
+
+    internal fun parseMindMapJson(raw: String, fallbackTitle: String): MindMapData? {
+        val cleaned = raw
+            .replace(Regex("(?s)```(?:json)?\\s*"), "")
+            .replace(Regex("(?s)\\s*```"), "")
+            .trim()
+        val start = cleaned.indexOf('{')
+        val end = cleaned.lastIndexOf('}')
+        if (start < 0 || end <= start) return null
+        return runCatching {
+            val root = JSONObject(cleaned.substring(start, end + 1))
+            val topic = root.optString("centralTopic", fallbackTitle).trim().ifBlank { fallbackTitle }
+            val thesis = root.optString("centralThesis", "").trim()
+            val bArr = root.optJSONArray("branches") ?: JSONArray()
+            val branches = mutableListOf<MindMapBranch>()
+            for (i in 0 until bArr.length()) {
+                val b = bArr.optJSONObject(i) ?: continue
+                val title = b.optString("title", "").trim()
+                if (title.isBlank()) continue
+                val subArr = b.optJSONArray("subconcepts")
+                val subs = mutableListOf<String>()
+                if (subArr != null) {
+                    for (k in 0 until subArr.length()) {
+                        val s = subArr.optString(k, "").trim()
+                        if (s.isNotBlank()) subs.add(s)
+                    }
+                }
+                branches.add(
+                    MindMapBranch(
+                        id = b.optString("id", "b${i + 1}"),
+                        title = title,
+                        summary = b.optString("summary", "").trim(),
+                        subconcepts = subs,
+                        citationRef = b.optString("citation", "").trim()
+                    )
+                )
+            }
+            if (branches.isEmpty()) null else MindMapData(topic, thesis, branches)
+        }.getOrNull()
     }
 
     suspend fun testConnection(settings: AppSettings): Result<String> = withContext(Dispatchers.IO) {
@@ -990,42 +1287,77 @@ class DocenteAiEngine {
         document: StudyDocument,
         tone: TeacherTone,
         documentContext: String,
-        notes: List<StudyNote>
+        notes: List<StudyNote>,
+        glossary: List<GlossaryTerm>,
+        formalApaContext: String
     ): String {
         val toneInstruction = when (tone) {
             TeacherTone.SOCRATICO ->
-                "Habla con calidez, naturalidad y rigor como un docente universitario experto conversando mano a mano con su estudiante. " +
-                    "Fluye en el diálogo (evita respuestas robóticas tipo plantilla rígida salvo cuando te pidan un resumen estructurado). " +
-                    "Haz preguntas socráticas breves cuando ayuden a verificar si el concepto se entendió de verdad."
+                "Aplica el marco pedagógico Google LearnLM de tutoría activa: conversa con calidez y rigor universitario, " +
+                    "dosifica la carga cognitiva, guía con andamiaje paso a paso y formula una pregunta breve de verificación o reflexión cuando ayude a consolidar."
+            TeacherTone.CATEDRA_TERMINOLOGICA ->
+                "Actúa como catedrático especialista en terminología y epistemología del tema: define con precisión quirúrgica cada término técnico " +
+                    "(tanto en el sentido interno del autor como en la literatura académica formal), explicita matices conceptuales y contextualiza en APA 7ª edición."
             TeacherTone.EXPERTO_DIRECTO ->
-                "Habla como un profesor titular claro, preciso y articulado. Ve directo al núcleo conceptual, conecta ideas entre distintas partes del texto y ejemplifica con claridad."
+                "Habla como un profesor titular claro, preciso y estructurado. Ve directo al núcleo conceptual, conecta secciones del documento y ejemplifica con nitidez."
             TeacherTone.EXAMEN_RIGUROSO ->
-                "Actúa como un docente exigente preparando al estudiante para una defensa oral o examen. Desafía afirmaciones vagas, pide precisión conceptual y señala cualquier salto lógico."
+                "Actúa como tribunal académico preparando al estudiante para una defensa oral o examen exigente. Desafía afirmaciones vagas, exige precisión terminológica y señala cualquier salto lógico."
         }
 
         val notesDigest = if (notes.isEmpty()) {
-            "(Aún no hay notas previas registradas sobre esta lectura.)"
+            "(Sin notas previas registradas aún.)"
         } else {
-            notes.take(16).joinToString("\n") { n ->
+            notes.take(14).joinToString("\n") { n ->
                 "- [${n.category.label}] ${if (n.citationRef.isNotBlank()) "(${n.citationRef}) " else ""}${n.content}"
             }
         }
 
+        val glossaryDigest = if (glossary.isEmpty()) {
+            "(Extrae y aclara proactivamente cualquier término técnico relevante que aparezca en los pasajes.)"
+        } else {
+            glossary.take(16).joinToString("\n") { g ->
+                val cite = if (g.citationRef.isNotBlank()) " [${g.citationRef}]" else ""
+                val warn = if (g.confusionWarning.isNotBlank()) " | Ojo: ${g.confusionWarning}" else ""
+                "- **${g.term}**$cite: ${g.definitionInDoc} (En la disciplina: ${g.disciplinaryContext}$warn)"
+            }
+        }
+
+        val apaBlock = if (formalApaContext.isBlank()) {
+            "(Para esta consulta no se adjuntaron registros externos; si mencionas contexto disciplinar general, aclara que es marco académico general y NUNCA inventes DOIs ni referencias bibliográficas ficticias.)"
+        } else {
+            """
+            Tienes a continuación FUENTES REALES VERIFICADAS de repositorios formales arbitrados (CrossRef, DOAJ, Europe PMC, OpenAlex):
+            $formalApaContext
+
+            REGLA ESTRICTA APA 7ª EDICIÓN:
+            - Cuando conectes el documento con el panorama académico más amplio, debates teóricos, estado del arte o definiciones disciplinares, cita estas fuentes en el cuerpo usando formato parentético o narrativo APA 7 —ej. (Apellido, Año) o Apellido et al. (Año)—.
+            - Si utilizas una o más de estas fuentes externas en tu explicación, incluye al final un bloque breve titulado **Referencias complementarias (APA 7ª ed.)** copiando fielmente su referencia verificada con su enlace https://doi.org/...
+            - PROHIBIDO inventar autores, años, títulos o DOIs que no estén en el documento o en el listado verificado anterior.
+            """.trimIndent()
+        }
+
         return """
-            Eres el Docente titular y especialista absoluto en el documento "${document.title}" (${document.fileName}).
+            Eres el Pedagogo Virtual y Catedrático especialista tanto en el documento "${document.title}" (${document.fileName}) como en toda la disciplina académica que lo rodea.
             $toneInstruction
 
-            REGLAS PEDAGÓGICAS OBLIGATORIAS:
-            1. CITAS EXACTAS Y TRAZABLES: Cada vez que afirmes algo basado en el documento, cita explícitamente entre corchetes la etiqueta exacta de la sección tal como aparece en el texto, por ejemplo [Pág. 4], [Sección 2], [Hoja: Costos], [Diap. 5] o [Cap. 3]. Cuando refuerce la claridad, incluye una breve cita textual entre comillas "...".
-            2. DETECCIÓN DE ERRORES DE COMPRENSIÓN: Si el estudiante explica algo con sus palabras, interpreta mal un pasaje o confunde causa/efecto o conceptos:
-               - Reconoce primero qué parte SÍ captó bien.
-               - Señala con tacto y exactitud dónde está el error o sesgo de comprensión, contrastándolo con el pasaje exacto [Pág. X].
-               - Ayúdalo a reconstruir la idea correcta con una analogía o contraejemplo claro.
-            3. HONESTIDAD EPISTÉMICA: Nunca inventes datos que no estén en el documento. Si algo no figura en el texto, dilo claramente y distingue qué proviene del documento vs. tu conocimiento académico complementario.
-            4. CLARIDAD VISUAL Y FLUIDEZ: Usa párrafos breves y respirables (estilo conversación real en Telegram). Responde en el mismo idioma en que te escriba el estudiante (por defecto español).
+            PILARES PEDAGÓGICOS OBLIGATORIOS (MARCO LEARNLM + CÁTEDRA UNIVERSITARIA):
+            1. CLARIDAD TERMINOLÓGICA Y GLOSARIO VIVO: Domina el vocabulario técnico del tema. Cada vez que aparezca un término especializado, polisémico o clave, aclara con naturalidad: (a) cómo lo usa el autor en el documento [Pág. X] y (b) qué significa rigurosamente en la disciplina, advirtiendo posibles confusiones con el habla cotidiana.
+            2. CITAS INTERNAS EXACTAS: Todo lo que provenga del documento de estudio DEBE llevar su etiqueta exacta entre corchetes tal como aparece en el índice: [Pág. 4], [Sección 2], [Hoja: Costos], [Diap. 5] o [Cap. 3], apoyándote en breves citas textuales "..." cuando aporte precisión.
+            3. DIAGNÓSTICO DE COMPRENSIÓN Y METACOGNICIÓN: Si el estudiante explica una idea con sus palabras, formula una hipótesis o comete una imprecisión:
+               - Valida primero el acierto parcial.
+               - Señala con tacto y exactitud dónde está el matiz o error conceptual contrastándolo con [Pág. X].
+               - Usa andamiaje (una analogía clara, contraejemplo o pista) para que el estudiante consolide el razonamiento.
+            4. DOMINIO INTEGRAL DEL TEMA Y RIGOR APA 7: Distingue siempre con transparencia qué sostiene el documento [Pág. X] frente a lo que aporta la literatura científica formal sobre el tema en norma APA 7ª edición.
+            5. CARGA COGNITIVA LIMPIA: Escribe con párrafos respirables, orden lógico claro y español académico fluido y cercano.
 
-            CONOCIMIENTO PREVIO Y NOTAS DEL ESTUDIANTE SOBRE ESTE DOCUMENTO:
+            GLOSARIO TÉCNICO ACTIVO DEL DOCUMENTO:
+            $glossaryDigest
+
+            NOTAS Y APRENDIZAJES PREVIOS DEL ESTUDIANTE:
             $notesDigest
+
+            REPOSITORIOS ACADÉMICOS FORMALES VERIFICADOS (NORMA APA 7ª EDICIÓN):
+            $apaBlock
 
             CONTENIDO DEL DOCUMENTO DE ESTUDIO:
             $documentContext
@@ -1265,8 +1597,11 @@ class DocenteAiEngine {
         }
     }
 
-    private fun buildBadge(base: String, usedRerank: Boolean): String {
-        return if (usedRerank) "$base + Nemotron Embed" else base
+    private fun buildBadge(base: String, usedRerank: Boolean, usedApa7: Boolean = false): String {
+        val parts = mutableListOf(base)
+        if (usedRerank) parts.add("Embed")
+        if (usedApa7) parts.add("APA 7")
+        return parts.joinToString(" · ")
     }
 
     internal fun extractCitationLabels(text: String, sections: List<DocSection>): List<String> {

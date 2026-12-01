@@ -65,6 +65,8 @@ import androidx.compose.ui.unit.sp
 import com.catedra.app.data.model.PaperResult
 import com.catedra.app.data.remote.AcademicPaperService
 import com.catedra.app.ui.CatedraUiState
+import com.catedra.app.ui.components.MinimalTabItem
+import com.catedra.app.ui.components.MinimalistTabBar
 import com.catedra.app.ui.theme.LocalCatedraColors
 
 @Composable
@@ -128,74 +130,45 @@ fun PaperSearchScreen(
                 ),
                 modifier = Modifier.weight(1f)
             )
-            IconButton(onClick = { onSearch(query, onlyOa, sourceFilter, sortCited) }) {
+            IconButton(onClick = { onSearch(query, onlyOa, sourceFilter, sortCited) }, modifier = Modifier.size(36.dp)) {
                 Icon(Icons.Rounded.Search, contentDescription = "Buscar", tint = colors.accent)
             }
+            IconButton(onClick = { showImportLinkDialog = true }, modifier = Modifier.size(36.dp)) {
+                Icon(Icons.Rounded.Link, contentDescription = "Pegar DOI o URL", tint = colors.textSecondary, modifier = Modifier.size(20.dp))
+            }
+            IconButton(onClick = { onOpenGoogleScholar(query) }, modifier = Modifier.size(36.dp)) {
+                Icon(Icons.Rounded.School, contentDescription = "Abrir Google Scholar", tint = colors.textSecondary, modifier = Modifier.size(20.dp))
+            }
         }
-        HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
 
-        // Fila 1: Modos de búsqueda corroborable (Todo, Solo DOI, Libros gratis, Por Autor, arXiv)
+        // Pestañas minimalistas en una sola línea limpia (cero filas apiladas de botones)
+        val sourceTabs = remember {
+            listOf(
+                MinimalTabItem(AcademicPaperService.MODE_ALL, "Todo APA 7"),
+                MinimalTabItem(AcademicPaperService.MODE_DOI_ONLY, "Solo DOI"),
+                MinimalTabItem(AcademicPaperService.MODE_FREE_BOOKS, "Libros gratis"),
+                MinimalTabItem(AcademicPaperService.MODE_AUTHOR, "Por Autor"),
+                MinimalTabItem(AcademicPaperService.MODE_ARXIV, "arXiv")
+            )
+        }
+        MinimalistTabBar(
+            items = sourceTabs,
+            selectedId = sourceFilter,
+            onSelect = { selectedMode ->
+                sourceFilter = selectedMode
+                if (query.isNotBlank()) onSearch(query, onlyOa, sourceFilter, sortCited)
+            }
+        )
+
+        // Barra sutil de orden/filtro y sugerencias solo cuando aporta valor
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp, vertical = 7.dp),
-            horizontalArrangement = Arrangement.spacedBy(7.dp)
+                .padding(horizontal = 14.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            PaperFilterChip("Todo corroborable", sourceFilter == AcademicPaperService.MODE_ALL) {
-                sourceFilter = AcademicPaperService.MODE_ALL
-                if (query.isNotBlank()) onSearch(query, onlyOa, sourceFilter, sortCited)
-            }
-            PaperFilterChip("Solo con DOI", sourceFilter == AcademicPaperService.MODE_DOI_ONLY) {
-                sourceFilter = AcademicPaperService.MODE_DOI_ONLY
-                if (query.isNotBlank()) onSearch(query, onlyOa, sourceFilter, sortCited)
-            }
-            PaperFilterChip("Libros gratuitos", sourceFilter == AcademicPaperService.MODE_FREE_BOOKS) {
-                sourceFilter = AcademicPaperService.MODE_FREE_BOOKS
-                if (query.isNotBlank()) onSearch(query, onlyOa, sourceFilter, sortCited)
-            }
-            PaperFilterChip("Por Autor", sourceFilter == AcademicPaperService.MODE_AUTHOR) {
-                sourceFilter = AcademicPaperService.MODE_AUTHOR
-                if (query.isNotBlank()) onSearch(query, onlyOa, sourceFilter, sortCited)
-            }
-            PaperFilterChip("arXiv", sourceFilter == AcademicPaperService.MODE_ARXIV) {
-                sourceFilter = AcademicPaperService.MODE_ARXIV
-                if (query.isNotBlank()) onSearch(query, onlyOa, sourceFilter, sortCited)
-            }
-        }
-
-        // Fila 2: Filtros de descarga, citas, Google Scholar e importación directa DOI/URL
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(start = 12.dp, end = 12.dp, bottom = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(7.dp)
-        ) {
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(15.dp))
-                    .background(colors.accent)
-                    .clickable { onOpenGoogleScholar(query) }
-                    .padding(horizontal = 10.dp, vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(Icons.Rounded.School, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("Google Scholar", style = MaterialTheme.typography.labelSmall, color = Color.White, fontWeight = FontWeight.SemiBold)
-            }
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(15.dp))
-                    .background(colors.accentSoft)
-                    .clickable { showImportLinkDialog = true }
-                    .padding(horizontal = 10.dp, vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(Icons.Rounded.Link, contentDescription = null, tint = colors.accent, modifier = Modifier.size(14.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("Pegar DOI / URL", style = MaterialTheme.typography.labelSmall, color = colors.accent)
-            }
             PaperFilterChip("Solo descargables", onlyOa) {
                 onlyOa = !onlyOa
                 if (query.isNotBlank()) onSearch(query, onlyOa, sourceFilter, sortCited)
@@ -204,35 +177,17 @@ fun PaperSearchScreen(
                 sortCited = !sortCited
                 if (query.isNotBlank()) onSearch(query, onlyOa, sourceFilter, sortCited)
             }
-        }
-
-        // Búsquedas sugeridas por el Docente según la lectura actual
-        if (uiState.suggestedPaperQueries.isNotEmpty()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 12.dp, vertical = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("Sugerido:", style = MaterialTheme.typography.labelSmall, color = colors.textMuted)
-                uiState.suggestedPaperQueries.forEach { sq ->
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(colors.accentSoft)
-                            .clickable {
-                                query = sq
-                                onSearch(sq, onlyOa, sourceFilter, sortCited)
-                            }
-                            .padding(horizontal = 10.dp, vertical = 4.dp)
-                    ) {
-                        Text(sq, style = MaterialTheme.typography.labelSmall, color = colors.accent)
+            uiState.suggestedPaperQueries.forEach { sq ->
+                Text(
+                    text = "↗ $sq",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.accent,
+                    modifier = Modifier.clickable {
+                        query = sq
+                        onSearch(sq, onlyOa, sourceFilter, sortCited)
                     }
-                }
+                )
             }
-            Spacer(Modifier.height(4.dp))
         }
         HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
 

@@ -84,6 +84,8 @@ import com.catedra.app.data.local.formatCompactSize
 import com.catedra.app.data.model.StudyDocument
 import com.catedra.app.ui.CatedraUiState
 import com.catedra.app.ui.components.DocAvatar
+import com.catedra.app.ui.components.MinimalTabItem
+import com.catedra.app.ui.components.MinimalistTabBar
 import com.catedra.app.ui.components.formatRelativeTime
 import com.catedra.app.ui.theme.LocalCatedraColors
 import kotlinx.coroutines.launch
@@ -117,7 +119,20 @@ fun HomeScreen(
     var docForActions by remember { mutableStateOf<StudyDocument?>(null) }
     var docToRename by remember { mutableStateOf<StudyDocument?>(null) }
 
-    val folderTabs = listOf("Todos", "PDF", "Docs", "Hojas", "Visual", "Papers", "Con notas")
+    // Pestañas adaptativas minimalistas: solo muestra las categorías que realmente tienen documentos cargados
+    val adaptiveTabs = remember(uiState.documents, uiState.selectedFolderTab) {
+        val allTabs = listOf("Todos", "PDF", "Docs", "Hojas", "Visual", "Papers", "Con notas")
+        allTabs.mapNotNull { tab ->
+            val count = when (tab) {
+                "Todos" -> uiState.documents.size
+                "Con notas" -> uiState.documents.count { it.noteCount > 0 }
+                else -> uiState.documents.count { it.docType.folderGroup == tab }
+            }
+            if (tab == "Todos" || count > 0 || tab == uiState.selectedFolderTab) {
+                MinimalTabItem(id = tab, label = tab, badgeCount = if (tab == "Todos") 0 else count)
+            } else null
+        }
+    }
 
     val filteredDocs = remember(uiState.documents, uiState.selectedFolderTab, uiState.homeSearchQuery) {
         uiState.documents.filter { doc ->
@@ -320,42 +335,16 @@ fun HomeScreen(
                     }
                 }
 
-                // Carpetas horizontales estilo Telegram (ultra-limpias)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(colors.topBar)
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(18.dp)
-                ) {
-                    folderTabs.forEach { tab ->
-                        val selected = tab == uiState.selectedFolderTab
-                        Column(
-                            modifier = Modifier
-                                .clickable { onFolderTabChange(tab) }
-                                .padding(top = 6.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Text(
-                                text = tab,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontSize = 13.5.sp,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                color = if (selected) colors.accent else colors.textSecondary,
-                                modifier = Modifier.padding(bottom = 8.dp)
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .width(if (selected) 28.dp else 0.dp)
-                                    .height(2.5.dp)
-                                    .clip(RoundedCornerShape(topStart = 2.dp, topEnd = 2.dp))
-                                    .background(if (selected) colors.accent else Color.Transparent)
-                            )
-                        }
-                    }
+                // Pestañas minimalistas adaptativas (solo se muestran cuando hay categorías distintas)
+                if (adaptiveTabs.size > 1) {
+                    MinimalistTabBar(
+                        items = adaptiveTabs,
+                        selectedId = uiState.selectedFolderTab,
+                        onSelect = onFolderTabChange
+                    )
+                } else {
+                    HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
                 }
-                HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
 
                 // Aviso discreto si aún no configuró ninguna API Key
                 if (!uiState.settings.hasActiveKey() && !uiState.settings.hasNvidiaSkillsReady()) {

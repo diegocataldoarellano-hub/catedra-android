@@ -65,6 +65,10 @@ import com.catedra.app.data.model.NoteCategory
 import com.catedra.app.data.model.StudyNote
 import com.catedra.app.media.VoiceInputState
 import com.catedra.app.ui.CatedraUiState
+import com.catedra.app.ui.DocumentTab
+import com.catedra.app.ui.components.DocumentWorkspaceTabs
+import com.catedra.app.ui.components.MinimalTabItem
+import com.catedra.app.ui.components.MinimalistTabBar
 import com.catedra.app.ui.components.formatRelativeTime
 import com.catedra.app.ui.theme.LocalCatedraColors
 
@@ -74,6 +78,7 @@ fun NotesScreen(
     voiceState: VoiceInputState,
     markdownPreview: String,
     onBack: () -> Unit,
+    onSwitchTab: (DocumentTab) -> Unit,
     onAddNote: (NoteCategory, String, String, Boolean) -> Unit,
     onDeleteNote: (String) -> Unit,
     onDistillFromChat: () -> Unit,
@@ -129,90 +134,65 @@ fun NotesScreen(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            IconButton(onClick = { showRawMarkdown = !showRawMarkdown }) {
+            IconButton(
+                onClick = onDistillFromChat,
+                enabled = !uiState.isTeacherThinking,
+                modifier = Modifier.size(36.dp)
+            ) {
+                if (uiState.isTeacherThinking) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = colors.accent)
+                } else {
+                    Icon(Icons.Rounded.AutoAwesome, contentDescription = "Sintetizar del diálogo", tint = colors.accent, modifier = Modifier.size(20.dp))
+                }
+            }
+            IconButton(onClick = onSaveToFolder, modifier = Modifier.size(36.dp)) {
+                Icon(Icons.Rounded.FolderCopy, contentDescription = "Guardar .txt local", tint = colors.textSecondary, modifier = Modifier.size(19.dp))
+            }
+            IconButton(onClick = onUploadToDrive, modifier = Modifier.size(36.dp)) {
+                Icon(Icons.Rounded.CloudUpload, contentDescription = "Subir a Drive", tint = colors.textSecondary, modifier = Modifier.size(20.dp))
+            }
+            IconButton(onClick = { showRawMarkdown = !showRawMarkdown }, modifier = Modifier.size(36.dp)) {
                 Icon(
                     imageVector = if (showRawMarkdown) Icons.Rounded.ViewAgenda else Icons.Rounded.Code,
                     contentDescription = "Ver archivo .txt/.md",
-                    tint = colors.accent
+                    tint = if (showRawMarkdown) colors.accent else colors.textSecondary,
+                    modifier = Modifier.size(20.dp)
                 )
             }
-            IconButton(onClick = onShareTxt) {
-                Icon(Icons.Rounded.Share, contentDescription = "Compartir .txt", tint = colors.textSecondary)
+            IconButton(onClick = onShareTxt, modifier = Modifier.size(36.dp)) {
+                Icon(Icons.Rounded.Share, contentDescription = "Compartir .txt", tint = colors.textSecondary, modifier = Modifier.size(19.dp))
             }
         }
-        HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
 
-        // Barra de acciones rápidas compactas (Destilar IA, Guardar carpeta, Subir a Drive)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(colors.accentSoft)
-                    .clickable(enabled = !uiState.isTeacherThinking, onClick = onDistillFromChat)
-                    .padding(horizontal = 11.dp, vertical = 7.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                if (uiState.isTeacherThinking) {
-                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = colors.accent)
-                } else {
-                    Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = colors.accent, modifier = Modifier.size(15.dp))
-                }
-                Spacer(Modifier.width(6.dp))
-                Text("Sintetizar chat", style = MaterialTheme.typography.labelMedium, color = colors.accent)
-            }
-
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(colors.surfaceElevated)
-                    .clickable(onClick = onSaveToFolder)
-                    .padding(horizontal = 11.dp, vertical = 7.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(Icons.Rounded.FolderCopy, contentDescription = null, tint = colors.textSecondary, modifier = Modifier.size(15.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Guardar .txt local", style = MaterialTheme.typography.labelMedium, color = colors.textPrimary)
-            }
-
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(colors.surfaceElevated)
-                    .clickable(onClick = onUploadToDrive)
-                    .padding(horizontal = 11.dp, vertical = 7.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(Icons.Rounded.CloudUpload, contentDescription = null, tint = colors.textSecondary, modifier = Modifier.size(15.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Subir a Drive", style = MaterialTheme.typography.labelMedium, color = colors.textPrimary)
-            }
-        }
+        // Pestañas minimalistas unificadas del documento
+        DocumentWorkspaceTabs(
+            activeTab = DocumentTab.NOTAS,
+            glossaryCount = uiState.activeGlossary.size,
+            noteCount = uiState.activeNotes.size,
+            onSelectTab = onSwitchTab
+        )
 
         if (!showRawMarkdown) {
-            // Filtros por categoría de aprendizaje
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 12.dp, vertical = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                FilterPill("Todo (${uiState.activeNotes.size})", filterCat == null) { filterCat = null }
-                NoteCategory.entries.forEach { cat ->
-                    val count = uiState.activeNotes.count { it.category == cat }
-                    if (count > 0 || filterCat == cat) {
-                        FilterPill("${cat.label} ($count)", filterCat == cat) { filterCat = cat }
+            // Pestañas minimalistas de categoría solo si existen varias categorías
+            val catTabs = remember(uiState.activeNotes, filterCat) {
+                buildList<MinimalTabItem<NoteCategory?>> {
+                    add(MinimalTabItem<NoteCategory?>(null, "Todas", uiState.activeNotes.size))
+                    NoteCategory.entries.forEach { cat ->
+                        val count = uiState.activeNotes.count { it.category == cat }
+                        if (count > 0 || filterCat == cat) {
+                            add(MinimalTabItem<NoteCategory?>(cat, cat.label, count))
+                        }
                     }
                 }
             }
-            Spacer(Modifier.height(4.dp))
-            HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
+            if (catTabs.size > 2) {
+                MinimalistTabBar<NoteCategory?>(
+                    items = catTabs,
+                    selectedId = filterCat,
+                    onSelect = { filterCat = it },
+                    containerColor = colors.background
+                )
+            }
 
             if (filteredNotes.isEmpty()) {
                 Box(
@@ -242,7 +222,6 @@ fun NotesScreen(
             }
         } else {
             // Vista previa del archivo plano .md / .txt real
-            HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -403,25 +382,6 @@ fun NotesScreen(
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun FilterPill(label: String, selected: Boolean, onClick: () -> Unit) {
-    val colors = LocalCatedraColors.current
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(14.dp))
-            .background(if (selected) colors.accentSoft else Color.Transparent)
-            .border(0.5.dp, if (selected) colors.accent else colors.divider, RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 4.dp)
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = if (selected) colors.accent else colors.textSecondary
-        )
     }
 }
 

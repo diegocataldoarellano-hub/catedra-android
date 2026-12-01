@@ -15,7 +15,7 @@ class CatedraDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
 
     companion object {
         const val DB_NAME = "catedra_study.db"
-        private const val DB_VERSION = 1
+        private const val DB_VERSION = 2
     }
 
     override fun onConfigure(db: SQLiteDatabase) {
@@ -58,6 +58,7 @@ class CatedraDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
                 reasoning TEXT,
                 timestamp INTEGER NOT NULL,
                 cited_labels TEXT NOT NULL DEFAULT '',
+                apa_refs TEXT NOT NULL DEFAULT '',
                 is_voice_input INTEGER NOT NULL DEFAULT 0,
                 attached_section_index INTEGER,
                 is_saved_to_notes INTEGER NOT NULL DEFAULT 0,
@@ -86,7 +87,11 @@ class CatedraDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        // Future migrations
+        if (oldVersion < 2) {
+            runCatching {
+                db.execSQL("ALTER TABLE messages ADD COLUMN apa_refs TEXT NOT NULL DEFAULT ''")
+            }
+        }
     }
 
     fun upsertDocument(doc: StudyDocument) {
@@ -182,6 +187,7 @@ class CatedraDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
             put("reasoning", msg.reasoning)
             put("timestamp", msg.timestamp)
             put("cited_labels", msg.citedLabels.joinToString("|"))
+            put("apa_refs", msg.apaReferences.joinToString("\n\n"))
             put("is_voice_input", if (msg.isVoiceInput) 1 else 0)
             if (msg.attachedSectionIndex != null) put("attached_section_index", msg.attachedSectionIndex)
             put("is_saved_to_notes", if (msg.isSavedToNotes) 1 else 0)
@@ -202,6 +208,9 @@ class CatedraDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
                 val role = runCatching { MessageRole.valueOf(roleStr) }.getOrDefault(MessageRole.TEACHER)
                 val citedRaw = c.getString(c.getColumnIndexOrThrow("cited_labels")) ?: ""
                 val cited = if (citedRaw.isBlank()) emptyList() else citedRaw.split("|").filter { it.isNotBlank() }
+                val apaIdx = c.getColumnIndex("apa_refs")
+                val apaRaw = if (apaIdx >= 0 && !c.isNull(apaIdx)) c.getString(apaIdx) ?: "" else ""
+                val apaRefs = if (apaRaw.isBlank()) emptyList() else apaRaw.split("\n\n").map { it.trim() }.filter { it.isNotBlank() }
                 val secIdxCol = c.getColumnIndexOrThrow("attached_section_index")
                 list.add(
                     ChatMessage(
@@ -212,6 +221,7 @@ class CatedraDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
                         reasoning = c.getString(c.getColumnIndexOrThrow("reasoning")),
                         timestamp = c.getLong(c.getColumnIndexOrThrow("timestamp")),
                         citedLabels = cited,
+                        apaReferences = apaRefs,
                         isVoiceInput = c.getInt(c.getColumnIndexOrThrow("is_voice_input")) == 1,
                         attachedSectionIndex = if (c.isNull(secIdxCol)) null else c.getInt(secIdxCol),
                         isSavedToNotes = c.getInt(c.getColumnIndexOrThrow("is_saved_to_notes")) == 1,

@@ -160,15 +160,30 @@ class AcademicPaperService {
 
                 val id = row.optCleanString("id").ifBlank { "doaj_$i" }
                 val year = bib.optCleanString("year").toIntOrNull()
-                val journal = bib.optJSONObject("journal")?.optCleanString("title").orEmpty()
+                val journalObj = bib.optJSONObject("journal")
+                val journal = journalObj?.optCleanString("title").orEmpty()
+                val volume = journalObj?.optCleanString("volume").orEmpty()
+                val issue = journalObj?.optCleanString("number").orEmpty()
+                val publisher = journalObj?.optCleanString("publisher").orEmpty()
+                val startPage = bib.optCleanString("start_page")
+                val endPage = bib.optCleanString("end_page")
+                val pages = when {
+                    startPage.isNotBlank() && endPage.isNotBlank() -> "$startPage–$endPage"
+                    startPage.isNotBlank() -> startPage
+                    else -> ""
+                }
                 val abstractClean = bib.optCleanString("abstract").replace(Regex("<[^>]+>"), " ").replace(Regex("\\s+"), " ").trim()
 
                 val authorsArr = bib.optJSONArray("author")
                 val authors = mutableListOf<String>()
+                val apaAuthorList = mutableListOf<String>()
                 if (authorsArr != null) {
-                    for (a in 0 until minOf(authorsArr.length(), 4)) {
+                    for (a in 0 until minOf(authorsArr.length(), 6)) {
                         val n = authorsArr.getJSONObject(a).optCleanString("name")
-                        if (n.isNotBlank()) authors.add(n)
+                        if (n.isNotBlank()) {
+                            if (authors.size < 4) authors.add(n)
+                            apaAuthorList.add(normalizePersonNameToApa7(n))
+                        }
                     }
                     if (authorsArr.length() > 4) authors.add("et al.")
                 }
@@ -210,15 +225,21 @@ class AcademicPaperService {
                         id = "doaj_$id",
                         title = title,
                         authors = authors.joinToString(", ").ifBlank { "Autores no especificados" },
+                        apaAuthors = joinApa7Authors(apaAuthorList, authorsArr?.length() ?: 0),
                         year = year,
                         venue = journal.ifBlank { "DOAJ" },
+                        volume = volume,
+                        issue = issue,
+                        pages = pages,
+                        publisher = publisher,
                         citationCount = 0,
                         abstractText = abstractClean,
                         openAccessPdfUrl = pdfUrl,
                         landingPageUrl = fullTextUrl ?: doiUrl,
                         doi = doiUrl,
                         source = "DOAJ",
-                        verificationBadge = if (doiUrl != null) "DOI · DOAJ Arbitrado" else "DOAJ Open Access"
+                        isFormalAcademic = true,
+                        verificationBadge = if (doiUrl != null) "APA 7 · DOAJ Arbitrado" else "DOAJ Open Access"
                     )
                 )
             }
@@ -350,8 +371,10 @@ class AcademicPaperService {
                         id = "ol_${key.substringAfterLast('/').ifBlank { i.toString() }}",
                         title = title,
                         authors = authors.joinToString(", ").ifBlank { "Autor no especificado" },
+                        apaAuthors = joinApa7Authors(authors.map { normalizePersonNameToApa7(it) }, authorsArr?.length() ?: 0),
                         year = year,
                         venue = publisher.ifBlank { "Open Library" },
+                        publisher = publisher,
                         citationCount = 0,
                         abstractText = buildString {
                             if (isbn != null) append("ISBN: $isbn. ")
@@ -456,21 +479,34 @@ class AcademicPaperService {
 
                 val authorsArr = w.optJSONArray("authorships")
                 val authorsList = mutableListOf<String>()
+                val apaList = mutableListOf<String>()
                 if (authorsArr != null) {
-                    for (a in 0 until minOf(authorsArr.length(), 4)) {
+                    for (a in 0 until minOf(authorsArr.length(), 6)) {
                         val name = authorsArr.getJSONObject(a)
                             .optJSONObject("author")
                             ?.optCleanString("display_name")
                             .orEmpty()
-                        if (name.isNotBlank()) authorsList.add(name)
+                        if (name.isNotBlank()) {
+                            if (authorsList.size < 4) authorsList.add(name)
+                            apaList.add(normalizePersonNameToApa7(name))
+                        }
                     }
                     if (authorsArr.length() > 4) authorsList.add("et al.")
                 }
 
-                val venue = w.optJSONObject("primary_location")
-                    ?.optJSONObject("source")
-                    ?.optCleanString("display_name")
-                    .orEmpty()
+                val primarySource = w.optJSONObject("primary_location")?.optJSONObject("source")
+                val venue = primarySource?.optCleanString("display_name").orEmpty()
+                val publisher = primarySource?.optCleanString("host_organization_name").orEmpty()
+                val biblio = w.optJSONObject("biblio")
+                val volume = biblio?.optCleanString("volume").orEmpty()
+                val issue = biblio?.optCleanString("issue").orEmpty()
+                val fp = biblio?.optCleanString("first_page").orEmpty()
+                val lp = biblio?.optCleanString("last_page").orEmpty()
+                val pages = when {
+                    fp.isNotBlank() && lp.isNotBlank() && fp != lp -> "$fp–$lp"
+                    fp.isNotBlank() -> fp
+                    else -> ""
+                }
 
                 val bestOa = w.optJSONObject("best_oa_location")
                 val pdfUrl = bestOa?.optCleanString("pdf_url")?.takeIf { it.startsWith("http") }
@@ -479,21 +515,30 @@ class AcademicPaperService {
                     ?: doi
 
                 val abstractText = reconstructOpenAlexAbstract(w.optJSONObject("abstract_inverted_index"))
+                val workType = w.optCleanString("type")
+                val isBook = workType.contains("book", true)
 
                 list.add(
                     PaperResult(
                         id = "oa_$id",
                         title = title,
                         authors = authorsList.joinToString(", ").ifBlank { "Autores no especificados" },
+                        apaAuthors = joinApa7Authors(apaList, authorsArr?.length() ?: 0),
                         year = year,
                         venue = venue.ifBlank { "OpenAlex" },
+                        volume = volume,
+                        issue = issue,
+                        pages = pages,
+                        publisher = publisher,
                         citationCount = cited,
                         abstractText = abstractText,
                         openAccessPdfUrl = pdfUrl,
                         landingPageUrl = landing,
                         doi = doi,
                         source = "OpenAlex",
-                        verificationBadge = if (doi != null) "DOI · OpenAlex" else "OpenAlex"
+                        isBook = isBook,
+                        isFormalAcademic = doi != null,
+                        verificationBadge = if (doi != null) "APA 7 · DOI OpenAlex" else "OpenAlex"
                     )
                 )
             }
@@ -544,10 +589,14 @@ class AcademicPaperService {
                 } else null
                 val abstractClean = item.optCleanString("abstractText").replace(Regex("<[^>]+>"), " ").replace(Regex("\\s+"), " ").trim()
                 val year = item.optCleanString("pubYear").toIntOrNull()
-                val venue = item.optJSONObject("journalInfo")
+                val jInfo = item.optJSONObject("journalInfo")
+                val venue = jInfo
                     ?.optJSONObject("journal")
                     ?.optCleanString("title")
                     ?.ifBlank { "Europe PMC" } ?: "Europe PMC"
+                val volume = jInfo?.optCleanString("volume").orEmpty()
+                val issue = jInfo?.optCleanString("issue").orEmpty()
+                val pages = item.optCleanString("pageInfo")
 
                 list.add(
                     PaperResult(
@@ -556,13 +605,17 @@ class AcademicPaperService {
                         authors = item.optCleanString("authorString").ifBlank { "Autores no especificados" },
                         year = year,
                         venue = venue,
+                        volume = volume,
+                        issue = issue,
+                        pages = pages,
                         citationCount = item.optInt("citedByCount", 0),
                         abstractText = abstractClean,
                         openAccessPdfUrl = pdfUrl,
                         landingPageUrl = if (pmcid.isNotBlank()) "https://europepmc.org/article/PMC/$pmcid" else doiUrl,
                         doi = doiUrl,
                         source = "Europe PMC",
-                        verificationBadge = if (doiUrl != null) "DOI · Europe PMC" else "PMCID Verificado"
+                        isFormalAcademic = true,
+                        verificationBadge = if (doiUrl != null) "APA 7 · Europe PMC" else "PMCID Arbitrado"
                     )
                 )
             }
@@ -594,11 +647,17 @@ class AcademicPaperService {
                 val doiUrl = if (doi.isNotBlank()) "https://doi.org/$doi" else null
                 val authorsArr = it.optJSONArray("author")
                 val authorsList = mutableListOf<String>()
+                val apaList = mutableListOf<String>()
                 if (authorsArr != null) {
-                    for (a in 0 until minOf(authorsArr.length(), 4)) {
+                    for (a in 0 until minOf(authorsArr.length(), 6)) {
                         val ao = authorsArr.getJSONObject(a)
-                        val full = listOf(ao.optCleanString("given"), ao.optCleanString("family")).filter { s -> s.isNotBlank() }.joinToString(" ")
-                        if (full.isNotBlank()) authorsList.add(full)
+                        val given = ao.optCleanString("given")
+                        val family = ao.optCleanString("family")
+                        val full = listOf(given, family).filter { s -> s.isNotBlank() }.joinToString(" ")
+                        if (full.isNotBlank()) {
+                            if (authorsList.size < 4) authorsList.add(full)
+                            apaList.add(givenAndFamilyToApa7(given, family))
+                        }
                     }
                     if (authorsArr.length() > 4) authorsList.add("et al.")
                 }
@@ -607,6 +666,10 @@ class AcademicPaperService {
                     ?: it.optJSONObject("published-online")
                         ?.optJSONArray("date-parts")?.optJSONArray(0)?.optInt(0, 0)?.takeIf { y -> y > 0 }
                 val venue = it.optJSONArray("container-title")?.optString(0)?.trim().orEmpty()
+                val volume = it.optCleanString("volume")
+                val issue = it.optCleanString("issue")
+                val pages = it.optCleanString("page").replace("-", "–")
+                val publisher = it.optCleanString("publisher")
                 val abstractClean = it.optCleanString("abstract").replace(Regex("<[^>]+>"), " ").replace(Regex("\\s+"), " ").trim()
                 val workType = it.optCleanString("type")
                 val isBook = workType.contains("book", ignoreCase = true) || workType.contains("monograph", ignoreCase = true)
@@ -616,8 +679,13 @@ class AcademicPaperService {
                         id = "cr_${doi.ifBlank { i.toString() }}",
                         title = title,
                         authors = authorsList.joinToString(", ").ifBlank { "Autores no especificados" },
+                        apaAuthors = joinApa7Authors(apaList, authorsArr?.length() ?: 0),
                         year = year,
-                        venue = venue.ifBlank { "CrossRef" },
+                        venue = venue.ifBlank { publisher.ifBlank { "CrossRef" } },
+                        volume = volume,
+                        issue = issue,
+                        pages = pages,
+                        publisher = publisher,
                         citationCount = it.optInt("is-referenced-by-count", 0),
                         abstractText = abstractClean,
                         openAccessPdfUrl = null,
@@ -625,7 +693,8 @@ class AcademicPaperService {
                         doi = doiUrl,
                         source = "CrossRef",
                         isBook = isBook,
-                        verificationBadge = "DOI Oficial Verificado"
+                        isFormalAcademic = true,
+                        verificationBadge = "APA 7 · DOI Verificado"
                     )
                 )
             }
@@ -734,19 +803,57 @@ class AcademicPaperService {
             .removePrefix("https://dx.doi.org/")
             .trim()
         if (!cleanDoi.startsWith("10.")) return@withContext null
-        runCatching {
-            val encoded = URLEncoder.encode(cleanDoi, "UTF-8")
-            val url = "https://api.unpaywall.org/v2/$encoded?email=catedra.app@gmail.com"
+
+        fun pmcUrlToDirectPdf(candidateUrl: String?): String? {
+            if (candidateUrl.isNullOrBlank()) return null
+            val m = Regex("""(PMC\d+)""", RegexOption.IGNORE_CASE).find(candidateUrl) ?: return null
+            return "https://europepmc.org/backend/ptpmcrender.fcgi?accid=${m.groupValues[1].uppercase()}&blobtype=pdf"
+        }
+
+        val fromUnpaywall = runCatching {
+            val url = "https://api.unpaywall.org/v2/$cleanDoi?email=catedra.app@gmail.com"
             val req = Request.Builder()
                 .url(url)
-                .header("User-Agent", "CatedraStudyApp/1.3")
+                .header("User-Agent", "CatedraStudyApp/1.5")
                 .get()
                 .build()
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@use null
                 val j = JSONObject(resp.body?.string().orEmpty())
                 val best = j.optJSONObject("best_oa_location")
-                best?.optCleanString("url_for_pdf")?.takeIf { it.startsWith("http") }
+                best?.optCleanString("url_for_pdf")?.takeIf { it.startsWith("http") }?.let { return@use it }
+
+                val oaArr = j.optJSONArray("oa_locations")
+                if (oaArr != null) {
+                    for (i in 0 until oaArr.length()) {
+                        val loc = oaArr.optJSONObject(i) ?: continue
+                        val pdf = loc.optCleanString("url_for_pdf")
+                        if (pdf.startsWith("http")) return@use pdf
+                    }
+                    for (i in 0 until oaArr.length()) {
+                        val loc = oaArr.optJSONObject(i) ?: continue
+                        pmcUrlToDirectPdf(loc.optCleanString("url"))?.let { return@use it }
+                    }
+                }
+                pmcUrlToDirectPdf(best?.optCleanString("url"))
+            }
+        }.getOrNull()
+        if (!fromUnpaywall.isNullOrBlank()) return@withContext fromUnpaywall
+
+        // Respaldo vía OpenAlex cuando Unpaywall no responde o aún no indexó el repositorio OA
+        runCatching {
+            val oaUrl = "https://api.openalex.org/works/https://doi.org/$cleanDoi?mailto=catedra.app@gmail.com"
+            val req = Request.Builder()
+                .url(oaUrl)
+                .header("User-Agent", "CatedraStudyApp/1.5")
+                .get()
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val j = JSONObject(resp.body?.string().orEmpty())
+                val bestOa = j.optJSONObject("best_oa_location")
+                bestOa?.optCleanString("pdf_url")?.takeIf { it.startsWith("http") }
+                    ?: pmcUrlToDirectPdf(j.optJSONObject("open_access")?.optCleanString("oa_url"))
             }
         }.getOrNull()
     }
@@ -880,6 +987,42 @@ class AcademicPaperService {
         }
     }
 
+    /**
+     * Búsqueda rápida exclusivamente en repositorios académicos formales (con DOI oficial o arbitraje por pares)
+     * para fundamentar el diálogo del Pedagogo Virtual con referencias reales en formato estricto APA 7ª edición.
+     */
+    suspend fun searchFormalAcademicSourcesApa7(
+        query: String,
+        maxSources: Int = 4
+    ): List<PaperResult> = withContext(Dispatchers.IO) {
+        val clean = query.trim()
+        if (clean.length < 3) return@withContext emptyList()
+        runCatching {
+            val all = coroutineScope {
+                listOf(
+                    async { runCatching { searchDoaj(clean, byAuthor = false) }.getOrDefault(emptyList()) },
+                    async { runCatching { searchCrossRef(clean, byAuthor = false, onlyWithDoi = true) }.getOrDefault(emptyList()) },
+                    async { runCatching { searchEuropePmc(clean, onlyOpenAccess = false) }.getOrDefault(emptyList()) },
+                    async { runCatching { searchOpenAlex(clean, onlyOpenAccess = false, sortByCitations = true) }.getOrDefault(emptyList()) }
+                ).awaitAll().flatten()
+            }
+            val dedup = linkedMapOf<String, PaperResult>()
+            for (p in all) {
+                if (!p.isFormalAcademic || !p.hasVerifiedDoi) continue
+                if (p.authors.contains("no especificados", ignoreCase = true)) continue
+                val key = p.title.lowercase().replace(Regex("[^a-z0-9áéíóúñ]"), "").take(60)
+                if (key.isBlank()) continue
+                val prev = dedup[key]
+                if (prev == null || corroborabilityScore(p) > corroborabilityScore(prev)) {
+                    dedup[key] = p
+                }
+            }
+            dedup.values
+                .sortedByDescending { corroborabilityScore(it) }
+                .take(maxSources)
+        }.getOrDefault(emptyList())
+    }
+
     fun buildGoogleScholarUrl(query: String): String {
         val clean = query.trim()
         return if (clean.isBlank()) {
@@ -889,15 +1032,121 @@ class AcademicPaperService {
         }
     }
 
-    fun formatApaCitation(paper: PaperResult): String {
-        val yearStr = paper.year?.toString() ?: "s. f."
-        val idStr = when {
-            !paper.doi.isNullOrBlank() -> " ${paper.doi}"
-            !paper.isbn.isNullOrBlank() -> " ISBN ${paper.isbn}."
-            !paper.landingPageUrl.isNullOrBlank() -> " ${paper.landingPageUrl}"
-            else -> ""
+    internal fun givenAndFamilyToApa7(given: String, family: String): String {
+        val fam = family.trim()
+        val giv = given.trim()
+        if (fam.isBlank()) return giv
+        if (giv.isBlank()) return fam
+        val initials = giv.split(Regex("[\\s.-]+"))
+            .filter { it.isNotBlank() }
+            .joinToString(" ") { "${it.first().uppercaseChar()}." }
+        return "$fam, $initials"
+    }
+
+    internal fun normalizePersonNameToApa7(rawName: String): String {
+        val trimmed = rawName.trim().removeSuffix(".")
+        if (trimmed.isBlank()) return ""
+        if (trimmed.equals("et al", ignoreCase = true) || trimmed.equals("et al.", ignoreCase = true)) return "et al."
+        if (trimmed.contains(",")) {
+            val fam = trimmed.substringBefore(',').trim()
+            val rest = trimmed.substringAfter(',').trim()
+            if (rest.all { it.isUpperCase() || it == '.' || it == ' ' || it == '-' }) {
+                val initials = rest.replace(".", "").trim().split(Regex("\\s+"))
+                    .filter { it.isNotBlank() }
+                    .joinToString(" ") { "${it.first().uppercaseChar()}." }
+                return if (initials.isNotBlank()) "$fam, $initials" else fam
+            }
+            return givenAndFamilyToApa7(rest, fam)
         }
-        return "${paper.authors} ($yearStr). ${paper.title}. ${paper.venue}.$idStr"
+        val parts = trimmed.split(Regex("\\s+")).filter { it.isNotBlank() }
+        if (parts.size == 1) return parts[0]
+        // Detectar formato Europe PMC tipo "Popper KR" o "Bliss TV"
+        val last = parts.last()
+        if (parts.size == 2 && last.length <= 3 && last.all { it.isUpperCase() }) {
+            val initials = last.map { "$it." }.joinToString(" ")
+            return "${parts[0]}, $initials"
+        }
+        val family = parts.last()
+        val given = parts.dropLast(1).joinToString(" ")
+        return givenAndFamilyToApa7(given, family)
+    }
+
+    internal fun joinApa7Authors(apaAuthors: List<String>, totalCount: Int = apaAuthors.size): String {
+        val clean = apaAuthors.map { it.trim() }.filter { it.isNotBlank() && !it.equals("et al.", true) }
+        if (clean.isEmpty()) return ""
+        return when {
+            clean.size == 1 && totalCount > 1 -> "${clean[0]}, et al."
+            clean.size == 1 -> clean[0]
+            totalCount > clean.size -> clean.joinToString(", ") + ", et al."
+            else -> clean.dropLast(1).joinToString(", ") + ", & " + clean.last()
+        }
+    }
+
+    /**
+     * Formateador estricto en norma APA 7ª edición (sin ISBN, con iniciales Apellido, N.,
+     * revista/volumen en cursiva y DOI en formato https://doi.org/... sin punto final).
+     */
+    fun formatApaCitation(paper: PaperResult): String {
+        val authorPart = when {
+            paper.apaAuthors.isNotBlank() -> paper.apaAuthors
+            else -> {
+                val rawParts = paper.authors.split(Regex("\\s*(?:;|,\\s*(?=[A-ZÁÉÍÓÚÑ]))\\s*"))
+                    .map { it.trim() }
+                    .filter { it.isNotBlank() }
+                val hasEtAl = rawParts.any { it.contains("et al", true) }
+                val converted = rawParts.filterNot { it.contains("et al", true) }.map { normalizePersonNameToApa7(it) }
+                joinApa7Authors(converted, if (hasEtAl) converted.size + 2 else converted.size)
+                    .ifBlank { paper.authors }
+            }
+        }.trim().let { if (it.endsWith(".")) it else "$it." }
+
+        val yearStr = paper.year?.toString() ?: "s. f."
+        val cleanTitle = paper.title.trim().removeSuffix(".")
+        val cleanDoi = paper.doi?.trim()?.let {
+            when {
+                it.startsWith("http") -> it.trimEnd('.')
+                it.startsWith("10.") -> "https://doi.org/${it.trimEnd('.')}"
+                else -> null
+            }
+        }
+        val urlPart = cleanDoi ?: paper.landingPageUrl?.trim()?.takeIf { it.startsWith("http") }
+
+        return if (paper.isBook) {
+            val pub = paper.publisher.ifBlank { paper.venue }.trim().removeSuffix(".")
+            buildString {
+                append("$authorPart ($yearStr). *$cleanTitle*.")
+                if (pub.isNotBlank() && !pub.equals("CrossRef", true) && !pub.equals("OpenAlex", true)) {
+                    append(" $pub.")
+                }
+                if (!urlPart.isNullOrBlank()) append(" $urlPart")
+            }
+        } else {
+            val journal = paper.venue.trim().removeSuffix(".")
+            val volIssue = buildString {
+                if (paper.volume.isNotBlank()) {
+                    append(", *${paper.volume}*")
+                    if (paper.issue.isNotBlank()) append("(${paper.issue})")
+                }
+            }
+            val pagesPart = if (paper.pages.isNotBlank()) ", ${paper.pages}" else ""
+            buildString {
+                append("$authorPart ($yearStr). $cleanTitle.")
+                if (journal.isNotBlank()) {
+                    append(" *$journal*$volIssue$pagesPart.")
+                }
+                if (!urlPart.isNullOrBlank()) append(" $urlPart")
+            }
+        }
+    }
+
+    fun formatInTextApa7(paper: PaperResult): String {
+        val firstSurname = (paper.apaAuthors.ifBlank { normalizePersonNameToApa7(paper.authors.substringBefore(',')) })
+            .substringBefore(',')
+            .trim()
+            .ifBlank { "Autor" }
+        val multiple = paper.authors.contains(",") || paper.authors.contains(";") || paper.apaAuthors.contains("&")
+        val who = if (multiple && !firstSurname.contains("et al")) "$firstSurname et al." else firstSurname
+        return "($who, ${paper.year ?: "s. f."})"
     }
 
     fun formatBibTexCitation(paper: PaperResult): String {

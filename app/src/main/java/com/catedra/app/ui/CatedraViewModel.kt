@@ -14,19 +14,23 @@ import com.catedra.app.data.local.SettingsStore
 import com.catedra.app.data.local.WhatsAppDocsScanner
 import com.catedra.app.data.local.formatCompactSize
 import com.catedra.app.data.model.AppSettings
+import com.catedra.app.data.model.AudioOverviewStyle
 import com.catedra.app.data.model.ChatMessage
 import com.catedra.app.data.model.DocSection
 import com.catedra.app.data.model.DocType
 import com.catedra.app.data.model.DriveFileItem
 import com.catedra.app.data.model.FlashcardItem
+import com.catedra.app.data.model.GlossaryTerm
 import com.catedra.app.data.model.LocalDocEntry
 import com.catedra.app.data.model.MessageRole
+import com.catedra.app.data.model.MindMapBranch
 import com.catedra.app.data.model.NoteCategory
 import com.catedra.app.data.model.PaperResult
 import com.catedra.app.data.model.QuizDifficulty
 import com.catedra.app.data.model.QuizQuestion
 import com.catedra.app.data.model.QuizSessionState
 import com.catedra.app.data.model.StorageStats
+import com.catedra.app.data.model.StudioArtifactType
 import com.catedra.app.data.model.StudyDocument
 import com.catedra.app.data.model.StudyNote
 import com.catedra.app.data.parser.UniversalDocumentParser
@@ -43,8 +47,17 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.util.UUID
+
+enum class DocumentTab(val label: String) {
+    DIALOGO("Diálogo"),
+    LECTOR("Lector"),
+    ESTUDIO("Estudio"),
+    GLOSARIO("Glosario"),
+    NOTAS("Notas")
+}
 
 sealed class CatedraScreen {
     object Home : CatedraScreen()
@@ -52,7 +65,7 @@ sealed class CatedraScreen {
     data class Reader(val documentId: String, val initialSectionIndex: Int = 0) : CatedraScreen()
     data class Notes(val documentId: String) : CatedraScreen()
     data class Papers(val initialQuery: String = "", val contextDocId: String? = null) : CatedraScreen()
-    data class Quiz(val documentId: String) : CatedraScreen()
+    data class Quiz(val documentId: String, val initialSubTab: String = "Quiz") : CatedraScreen()
     object Ecosystem : CatedraScreen()
     object WhatsAppDocs : CatedraScreen()
     object Drive : CatedraScreen()
@@ -68,6 +81,7 @@ data class CatedraUiState(
     val activeSections: List<DocSection> = emptyList(),
     val activeMessages: List<ChatMessage> = emptyList(),
     val activeNotes: List<StudyNote> = emptyList(),
+    val activeGlossary: List<GlossaryTerm> = emptyList(),
     val activeNoteFileBytes: Long = 0L,
     val isTeacherThinking: Boolean = false,
     val isImportingDocument: Boolean = false,
@@ -133,6 +147,63 @@ class CatedraViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    private val autoGlossaryAttemptedIds = mutableSetOf<String>()
+
+    /**
+     * Navegación plana y minimalista entre las 5 pestañas de un documento activo
+     * (Diálogo, Lector, Estudio, Glosario, Notas) sin apilar ciclos repetidos en el botón Atrás.
+     */
+    fun switchDocumentTab(tab: DocumentTab) {
+        val doc = _uiState.value.activeDocument ?: return
+        val target: CatedraScreen = when (tab) {
+            DocumentTab.DIALOGO -> CatedraScreen.Chat(doc.id)
+            DocumentTab.LECTOR -> CatedraScreen.Reader(doc.id, _uiState.value.readerSectionIndex)
+            DocumentTab.ESTUDIO -> CatedraScreen.Quiz(doc.id, initialSubTab = "Quiz")
+            DocumentTab.GLOSARIO -> CatedraScreen.Quiz(doc.id, initialSubTab = "Glosario")
+            DocumentTab.NOTAS -> CatedraScreen.Notes(doc.id)
+        }
+        val current = _uiState.value.currentScreen
+        if (current == target) return
+
+        if (current is CatedraScreen.Chat && target !is CatedraScreen.Chat && _uiState.value.continuousVoiceMode) {
+            voiceManager.stopListening()
+            _uiState.update { it.copy(continuousVoiceMode = false) }
+        }
+
+        // Si veníamos de Diálogo, guardamos Diálogo una sola vez para que Atrás vuelva a Diálogo -> Home
+        val isDocScreen: (CatedraScreen) -> Boolean = {
+            it is CatedraScreen.Chat || it is CatedraScreen.Reader || it is CatedraScreen.Quiz || it is CatedraScreen.Notes
+        }
+        if (target is CatedraScreen.Chat) {
+            while (backStack.lastOrNull()?.let(isDocScreen) == true) {
+                backStack.removeLast()
+            }
+        } else if (current is CatedraScreen.Chat && backStack.lastOrNull() !is CatedraScreen.Chat) {
+            backStack.addLast(current)
+        }
+
+        _uiState.update { it.copy(currentScreen = target) }
+        when (target) {
+            is CatedraScreen.Chat -> loadDocumentSession(doc.id)
+            is CatedraScreen.Reader -> {
+                loadDocumentSession(doc.id)
+                jumpReaderToSection(target.initialSectionIndex)
+            }
+            is CatedraScreen.Notes -> loadDocumentSession(doc.id)
+            is CatedraScreen.Quiz -> {
+                loadDocumentSession(doc.id)
+                if (target.initialSubTab == "Glosario") {
+                    if (_uiState.value.activeGlossary.isEmpty() && !_uiState.value.quizState.isLoadingGlossary) {
+                        generateGlossaryForActiveDocument()
+                    }
+                } else if (_uiState.value.quizState.documentId != doc.id || _uiState.value.quizState.questions.isEmpty()) {
+                    generateQuizForActiveDocument()
+                }
+            }
+            else -> Unit
+        }
+    }
+
     fun navigateTo(screen: CatedraScreen) {
         val current = _uiState.value.currentScreen
         if (current is CatedraScreen.Chat && screen !is CatedraScreen.Chat) {
@@ -165,7 +236,11 @@ class CatedraViewModel(application: Application) : AndroidViewModel(application)
             is CatedraScreen.Quiz -> {
                 loadDocumentSession(screen.documentId)
                 val q = _uiState.value.quizState
-                if (q.documentId != screen.documentId || q.questions.isEmpty()) {
+                if (screen.initialSubTab == "Glosario") {
+                    if (_uiState.value.activeGlossary.isEmpty() && !q.isLoadingGlossary) {
+                        generateGlossaryForActiveDocument()
+                    }
+                } else if (q.documentId != screen.documentId || q.questions.isEmpty()) {
                     generateQuizForActiveDocument()
                 }
             }
@@ -242,19 +317,49 @@ class CatedraViewModel(application: Application) : AndroidViewModel(application)
         val sections = knowledgeStore.loadSections(docId)
         val messages = db.getMessages(docId)
         val notes = db.getNotes(docId)
+        val cachedGlossary = knowledgeStore.loadGlossary(docId)
         val noteBytes = knowledgeStore.getNoteFileSizeBytes(doc)
-        _uiState.update {
-            it.copy(
+        _uiState.update { state ->
+            val syncedQuiz = if (state.quizState.documentId == docId) {
+                state.quizState.copy(glossary = cachedGlossary.ifEmpty { state.quizState.glossary })
+            } else {
+                QuizSessionState(documentId = docId, documentTitle = doc.title, glossary = cachedGlossary)
+            }
+            state.copy(
                 activeDocument = doc,
                 activeSections = sections,
                 activeMessages = messages,
                 activeNotes = notes,
+                activeGlossary = cachedGlossary,
                 activeNoteFileBytes = noteBytes,
-                readerSectionIndex = if (switchingDoc) 0 else it.readerSectionIndex,
-                readerVisualBitmap = if (switchingDoc) null else it.readerVisualBitmap,
-                readerTranslatedText = if (switchingDoc) null else it.readerTranslatedText,
-                isTranslatingSection = if (switchingDoc) false else it.isTranslatingSection
+                quizState = syncedQuiz,
+                readerSectionIndex = if (switchingDoc) 0 else state.readerSectionIndex,
+                readerVisualBitmap = if (switchingDoc) null else state.readerVisualBitmap,
+                readerTranslatedText = if (switchingDoc) null else state.readerTranslatedText,
+                isTranslatingSection = if (switchingDoc) false else state.isTranslatingSection
             )
+        }
+        // Extracción silenciosa en segundo plano del Glosario Técnico la primera vez que se abre un documento
+        val s = _uiState.value.settings
+        if (cachedGlossary.isEmpty() &&
+            s.autoExtractGlossary &&
+            (s.hasActiveKey() || s.hasNvidiaSkillsReady()) &&
+            sections.isNotEmpty() &&
+            autoGlossaryAttemptedIds.add(docId)
+        ) {
+            viewModelScope.launch {
+                aiEngine.generateDocumentGlossary(s, doc, sections, termCount = 10)
+                    .onSuccess { terms ->
+                        knowledgeStore.saveGlossary(docId, terms)
+                        _uiState.update { st ->
+                            if (st.activeDocument?.id != docId) return@update st
+                            st.copy(
+                                activeGlossary = terms,
+                                quizState = st.quizState.copy(glossary = terms, isLoadingGlossary = false)
+                            )
+                        }
+                    }
+            }
         }
     }
 
@@ -434,12 +539,17 @@ class CatedraViewModel(application: Application) : AndroidViewModel(application)
         val prompt = rawText.trim()
         if (prompt.isBlank() || _uiState.value.isTeacherThinking) return
 
-        // Comandos rápidos estilo Telegram
-        val effectivePrompt = when (prompt.lowercase()) {
-            "/resumen" -> "Hazme un resumen profundo, claro y estructurado del documento completo, citando las secciones/páginas exactas de cada idea clave."
+        // Comandos pedagógicos rápidos estilo Telegram / LearnLM
+        val lowerCmd = prompt.lowercase()
+        val forceApa7Lookup = lowerCmd == "/apa" || lowerCmd == "/fuentes" || lowerCmd == "/debate" || lowerCmd == "/critica"
+        val effectivePrompt = when (lowerCmd) {
+            "/resumen" -> "Hazme un resumen profundo, claro y estructurado del documento completo, citando las secciones/páginas exactas de cada idea clave y aclarando la terminología central."
+            "/glosario" -> "Explica con claridad el glosario y la terminología técnica esencial de este documento: cómo usa cada término el autor [Pág. X], qué significa en la disciplina y qué confusiones debo evitar."
+            "/apa", "/fuentes" -> "Contextualiza el tema y las tesis de este documento dentro de la literatura científica actual usando repositorios formales verificados en estricto formato APA 7ª edición."
+            "/mapa" -> "Traza un mapa conceptual jerárquico claro de la tesis central, ejes principales y subconceptos del documento con sus citas [Pág. X]."
             "/preguntas" -> "Hazme 3 preguntas progresivas de comprensión (una literal, una inferencial y una crítica) sobre el documento para verificar si realmente lo entendí. Espera mis respuestas antes de dar las soluciones."
-            "/evaluar" -> "Quiero explicarte el documento con mis propias palabras para que detectes errores de comprensión o matices que se me escapen. Indícame qué punto clave debería explicarte primero."
-            "/critica" -> "Ayúdame a hacer un análisis crítico riguroso de este texto: tesis central, calidad de la evidencia, supuestos implícitos, posibles sesgos o limitaciones, citando las páginas correspondientes."
+            "/evaluar" -> "Quiero explicarte el documento con mis propias palabras para que detectes errores de comprensión, imprecisiones terminológicas o matices que se me escapen. Indícame qué punto clave debería explicarte primero."
+            "/critica", "/debate" -> "Ayúdame a hacer un análisis crítico y debate académico riguroso de este texto: tesis central, calidad de la evidencia, supuestos implícitos, posibles sesgos y contraste con fuentes formales en APA 7ª edición."
             "/conceptos" -> "Extrae los conceptos fundamentales del documento y explica cómo se relacionan entre sí, siempre citando dónde aparecen."
             else -> prompt
         }
@@ -464,6 +574,7 @@ class CatedraViewModel(application: Application) : AndroidViewModel(application)
         }
 
         viewModelScope.launch {
+            val curSettings = _uiState.value.settings
             // Preparar imagen visual si el documento es imagen o el usuario adjuntó una página visual del PDF
             val imageB64: String? = when {
                 doc.docType == DocType.IMAGE -> {
@@ -482,12 +593,27 @@ class CatedraViewModel(application: Application) : AndroidViewModel(application)
                 else -> null
             }
 
+            // Enriquecimiento en vivo desde repositorios formales (CrossRef/DOAJ/EuropePMC/OpenAlex) en norma APA 7ª ed.
+            val shouldEnrichApa7 = forceApa7Lookup || (curSettings.enrichWithFormalApa7 && prompt.length >= 8)
+            val formalSources: List<PaperResult> = if (shouldEnrichApa7) {
+                withTimeoutOrNull(6500L) {
+                    val academicQuery = aiEngine.buildAcademicQueryForDialogue(curSettings, doc, effectivePrompt)
+                    paperService.searchFormalAcademicSourcesApa7(academicQuery, maxSources = 4)
+                }.orEmpty()
+            } else {
+                emptyList()
+            }
+
             val result = aiEngine.askTeacher(
-                settings = _uiState.value.settings,
+                settings = curSettings,
                 document = doc,
                 sections = _uiState.value.activeSections,
                 history = updatedMessages.dropLast(1),
                 notes = _uiState.value.activeNotes,
+                glossary = _uiState.value.activeGlossary,
+                formalApaSources = formalSources,
+                formatApa7 = paperService::formatApaCitation,
+                formatInTextApa7 = paperService::formatInTextApa7,
                 userPrompt = effectivePrompt,
                 attachedImageBase64 = imageB64,
                 focusSectionIndex = attachVisualSectionIndex
@@ -502,6 +628,7 @@ class CatedraViewModel(application: Application) : AndroidViewModel(application)
                     reasoning = reply.reasoning,
                     timestamp = System.currentTimeMillis(),
                     citedLabels = reply.citedLabels,
+                    apaReferences = reply.apaReferences,
                     engineBadge = reply.engineBadge
                 )
                 db.insertMessage(teacherMsg)
@@ -1264,6 +1391,9 @@ class CatedraViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun saveFlashcardMasteredToNotes(card: FlashcardItem) {
+        _uiState.update { st ->
+            st.copy(quizState = st.quizState.copy(masteredFlashcardIds = st.quizState.masteredFlashcardIds + card.id))
+        }
         addManualNote(
             category = NoteCategory.COMPRENDIDO,
             content = "${card.front} → ${card.back}".take(420),
@@ -1272,39 +1402,191 @@ class CatedraViewModel(application: Application) : AndroidViewModel(application)
         )
     }
 
-    fun generateStudyGuideForActiveDocument() {
+    fun toggleFlashcardMastered(cardId: Int) {
+        _uiState.update { st ->
+            val next = st.quizState.masteredFlashcardIds.toMutableSet()
+            if (!next.add(cardId)) next.remove(cardId)
+            st.copy(quizState = st.quizState.copy(masteredFlashcardIds = next))
+        }
+    }
+
+    fun toggleEnrichWithFormalApa7() {
+        val next = !_uiState.value.settings.enrichWithFormalApa7
+        saveSettings(_uiState.value.settings.copy(enrichWithFormalApa7 = next))
+        showMessage(
+            if (next) "Fuentes formales APA 7 activas en el diálogo."
+            else "Modo solo documento interno (sin consulta externa APA 7)."
+        )
+    }
+
+    fun generateGlossaryForActiveDocument() {
         val doc = _uiState.value.activeDocument ?: return
         val sections = _uiState.value.activeSections
         _uiState.update { state ->
             val base = if (state.quizState.documentId == doc.id) state.quizState else QuizSessionState(documentId = doc.id, documentTitle = doc.title)
-            state.copy(quizState = base.copy(documentId = doc.id, documentTitle = doc.title, isLoadingStudyGuide = true))
+            state.copy(quizState = base.copy(documentId = doc.id, documentTitle = doc.title, isLoadingGlossary = true))
         }
         viewModelScope.launch {
-            val res = aiEngine.generateStudyGuide(_uiState.value.settings, doc, sections)
-            res.onSuccess { guide ->
+            val res = aiEngine.generateDocumentGlossary(_uiState.value.settings, doc, sections, termCount = 12)
+            res.onSuccess { terms ->
+                knowledgeStore.saveGlossary(doc.id, terms)
                 _uiState.update { state ->
-                    if (state.quizState.documentId != doc.id) return@update state
-                    state.copy(quizState = state.quizState.copy(studyGuideMarkdown = guide, isLoadingStudyGuide = false))
+                    if (state.activeDocument?.id != doc.id) return@update state
+                    state.copy(
+                        activeGlossary = terms,
+                        quizState = state.quizState.copy(glossary = terms, isLoadingGlossary = false)
+                    )
                 }
             }.onFailure { err ->
                 _uiState.update { state ->
                     if (state.quizState.documentId != doc.id) return@update state
                     state.copy(
-                        quizState = state.quizState.copy(isLoadingStudyGuide = false),
-                        snackbarMessage = err.message ?: "No se pudo generar la Guía de Estudio"
+                        quizState = state.quizState.copy(isLoadingGlossary = false),
+                        snackbarMessage = err.message ?: "No se pudo extraer el glosario técnico"
                     )
                 }
             }
         }
     }
 
-    fun saveStudyGuideToNotes() {
-        val guide = _uiState.value.quizState.studyGuideMarkdown
-        if (guide.isBlank()) return
+    fun askDocenteAboutGlossaryTerm(term: GlossaryTerm) {
+        switchDocumentTab(DocumentTab.DIALOGO)
+        val cite = if (term.citationRef.isNotBlank()) " [${term.citationRef}]" else ""
+        sendChatMessage(
+            "Profundicemos en el término técnico **${term.term}**$cite: explícame con un ejemplo claro cómo lo emplea el documento, cómo se entiende en la disciplina y qué autores o fuentes formales en APA 7 abordan este concepto."
+        )
+    }
+
+    fun saveGlossaryTermToNotes(term: GlossaryTerm) {
+        val body = buildString {
+            append("**${term.term}**: ${term.definitionInDoc}")
+            if (term.disciplinaryContext.isNotBlank()) append(" (Disciplina: ${term.disciplinaryContext})")
+        }
         addManualNote(
             category = NoteCategory.COMPRENDIDO,
-            content = guide.take(1200),
-            citationRef = "Guía de Estudio",
+            content = body.take(440),
+            citationRef = term.citationRef,
+            isFromVoice = false
+        )
+    }
+
+    fun generateMindMapForActiveDocument() {
+        val doc = _uiState.value.activeDocument ?: return
+        val sections = _uiState.value.activeSections
+        _uiState.update { state ->
+            val base = if (state.quizState.documentId == doc.id) state.quizState else QuizSessionState(documentId = doc.id, documentTitle = doc.title)
+            state.copy(quizState = base.copy(documentId = doc.id, documentTitle = doc.title, isLoadingMindMap = true))
+        }
+        viewModelScope.launch {
+            val res = aiEngine.generateMindMap(_uiState.value.settings, doc, sections)
+            res.onSuccess { map ->
+                _uiState.update { state ->
+                    if (state.quizState.documentId != doc.id) return@update state
+                    state.copy(quizState = state.quizState.copy(mindMap = map, isLoadingMindMap = false))
+                }
+            }.onFailure { err ->
+                _uiState.update { state ->
+                    if (state.quizState.documentId != doc.id) return@update state
+                    state.copy(
+                        quizState = state.quizState.copy(isLoadingMindMap = false),
+                        snackbarMessage = err.message ?: "No se pudo generar el Mapa Conceptual"
+                    )
+                }
+            }
+        }
+    }
+
+    fun askDocenteAboutMindMapBranch(branch: MindMapBranch) {
+        switchDocumentTab(DocumentTab.DIALOGO)
+        val cite = if (branch.citationRef.isNotBlank()) " [${branch.citationRef}]" else ""
+        val subs = if (branch.subconcepts.isNotEmpty()) " (${branch.subconcepts.joinToString(", ")})" else ""
+        sendChatMessage("Explora conmigo el eje **${branch.title}**$subs$cite del mapa conceptual: desglosa sus argumentos clave, su terminología y relaciónalo con el resto del documento.")
+    }
+
+    fun generateStudioArtifactForActiveDocument(
+        artifactType: StudioArtifactType = _uiState.value.quizState.selectedArtifactType,
+        forceRegenerate: Boolean = false
+    ) {
+        val doc = _uiState.value.activeDocument ?: return
+        val sections = _uiState.value.activeSections
+        val existing = _uiState.value.quizState.artifactsByType[artifactType]
+        if (!forceRegenerate && !existing.isNullOrBlank() && _uiState.value.quizState.documentId == doc.id) {
+            _uiState.update { st ->
+                st.copy(
+                    quizState = st.quizState.copy(
+                        selectedArtifactType = artifactType,
+                        studyGuideMarkdown = existing
+                    )
+                )
+            }
+            return
+        }
+
+        _uiState.update { state ->
+            val base = if (state.quizState.documentId == doc.id) state.quizState else QuizSessionState(documentId = doc.id, documentTitle = doc.title)
+            state.copy(
+                quizState = base.copy(
+                    documentId = doc.id,
+                    documentTitle = doc.title,
+                    selectedArtifactType = artifactType,
+                    isLoadingStudyGuide = true
+                )
+            )
+        }
+        viewModelScope.launch {
+            val apaBlock = if (artifactType == StudioArtifactType.DEBATE_CRITICO) {
+                withTimeoutOrNull(6500L) {
+                    val papers = paperService.searchFormalAcademicSourcesApa7(doc.title.take(80), maxSources = 4)
+                    papers.joinToString("\n") { p -> "- ${paperService.formatApaCitation(p)}" }
+                }.orEmpty()
+            } else ""
+
+            val res = aiEngine.generateStudioArtifact(_uiState.value.settings, doc, sections, artifactType, apaBlock)
+            res.onSuccess { md ->
+                _uiState.update { state ->
+                    if (state.quizState.documentId != doc.id) return@update state
+                    val nextMap = state.quizState.artifactsByType + (artifactType to md)
+                    state.copy(
+                        quizState = state.quizState.copy(
+                            selectedArtifactType = artifactType,
+                            artifactsByType = nextMap,
+                            studyGuideMarkdown = md,
+                            isLoadingStudyGuide = false
+                        )
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update { state ->
+                    if (state.quizState.documentId != doc.id) return@update state
+                    state.copy(
+                        quizState = state.quizState.copy(isLoadingStudyGuide = false),
+                        snackbarMessage = err.message ?: "No se pudo generar ${artifactType.fullTitle}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun generateStudyGuideForActiveDocument() {
+        generateStudioArtifactForActiveDocument(
+            artifactType = _uiState.value.quizState.selectedArtifactType,
+            forceRegenerate = true
+        )
+    }
+
+    fun saveStudyGuideToNotes() {
+        val qState = _uiState.value.quizState
+        val guide = qState.studyGuideMarkdown
+        if (guide.isBlank()) return
+        val cat = if (qState.selectedArtifactType == StudioArtifactType.DEBATE_CRITICO) {
+            NoteCategory.ANALISIS_CRITICA
+        } else {
+            NoteCategory.COMPRENDIDO
+        }
+        addManualNote(
+            category = cat,
+            content = guide.take(1400),
+            citationRef = qState.selectedArtifactType.shortLabel,
             isFromVoice = false
         )
     }
@@ -1425,22 +1707,30 @@ class CatedraViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun generateAndPlayAudioOverview(doc: StudyDocument) {
+    fun generateAndPlayAudioOverview(
+        doc: StudyDocument,
+        style: AudioOverviewStyle = AudioOverviewStyle.PROFUNDO
+    ) {
         if (_uiState.value.isTeacherThinking) return
         loadDocumentSession(doc.id)
-        _uiState.update { it.copy(isTeacherThinking = true) }
+        _uiState.update {
+            it.copy(
+                isTeacherThinking = true,
+                quizState = it.quizState.copy(selectedAudioStyle = style)
+            )
+        }
         viewModelScope.launch {
             val sections = knowledgeStore.loadSections(doc.id)
             val notes = db.getNotes(doc.id)
-            val res = aiEngine.generateAudioOverviewScript(_uiState.value.settings, doc, sections, notes)
+            val res = aiEngine.generateAudioOverviewScript(_uiState.value.settings, doc, sections, notes, style)
             res.onSuccess { script ->
                 val msg = ChatMessage(
                     id = UUID.randomUUID().toString(),
                     documentId = doc.id,
                     role = MessageRole.TEACHER,
-                    content = "**Audio-Resumen (estilo NotebookLM):**\n\n$script",
+                    content = "**Audio-Resumen (${style.label} · NotebookLM):**\n\n$script",
                     timestamp = System.currentTimeMillis(),
-                    engineBadge = "Audio-Resumen"
+                    engineBadge = "Audio · ${style.label}"
                 )
                 db.insertMessage(msg)
                 _uiState.update {
@@ -1448,7 +1738,7 @@ class CatedraViewModel(application: Application) : AndroidViewModel(application)
                         activeMessages = db.getMessages(doc.id),
                         documents = db.getAllDocuments(),
                         isTeacherThinking = false,
-                        snackbarMessage = "Reproduciendo Audio-Resumen en voz alta..."
+                        snackbarMessage = "Reproduciendo Audio-Resumen (${style.label})..."
                     )
                 }
                 navigateTo(CatedraScreen.Chat(doc.id))

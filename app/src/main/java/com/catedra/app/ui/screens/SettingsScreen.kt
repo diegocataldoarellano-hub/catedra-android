@@ -274,6 +274,22 @@ fun SettingsScreen(
                     accent = colors.nvidiaGreen,
                     onCheckedChange = { c -> update { it.copy(showReasoningSummary = c) } }
                 )
+
+                ToggleRow(
+                    title = "Repositorios formales en APA 7ª ed. en el diálogo",
+                    subtitle = "Enriquece las respuestas del Pedagogo con fuentes reales verificadas (CrossRef, DOAJ, Europe PMC, OpenAlex) citadas en estricto APA 7",
+                    checked = s.enrichWithFormalApa7,
+                    accent = colors.accent,
+                    onCheckedChange = { c -> update { it.copy(enrichWithFormalApa7 = c) } }
+                )
+
+                ToggleRow(
+                    title = "Glosario técnico y terminología automática",
+                    subtitle = "Extrae y mantiene en memoria la terminología del documento para máxima precisión conceptual",
+                    checked = s.autoExtractGlossary,
+                    accent = colors.accent,
+                    onCheckedChange = { c -> update { it.copy(autoExtractGlossary = c) } }
+                )
             }
 
             // 3. GOOGLE GEMINI API

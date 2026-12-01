@@ -34,7 +34,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -44,7 +43,6 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.rounded.NoteAlt
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Stop
@@ -73,13 +71,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.catedra.app.data.local.formatCompactSize
 import com.catedra.app.data.model.ChatMessage
 import com.catedra.app.data.model.MessageRole
 import com.catedra.app.media.TtsUiState
 import com.catedra.app.media.VoiceInputState
 import com.catedra.app.ui.CatedraUiState
+import com.catedra.app.ui.DocumentTab
 import com.catedra.app.ui.components.DocAvatar
+import com.catedra.app.ui.components.DocumentWorkspaceTabs
 import com.catedra.app.ui.components.FormattedStudyText
 import com.catedra.app.ui.components.TtsMiniPlayerBar
 import com.catedra.app.ui.components.formatRelativeTime
@@ -91,10 +90,12 @@ fun ChatScreen(
     ttsState: TtsUiState,
     voiceState: VoiceInputState,
     onBack: () -> Unit,
+    onSwitchTab: (DocumentTab) -> Unit,
     onOpenReader: () -> Unit,
     onOpenReaderAtCitation: (String) -> Unit,
-    onOpenNotes: () -> Unit,
     onSendMessage: (String) -> Unit,
+    onToggleApa7Enrichment: () -> Unit,
+    onOpenWebUrl: (String) -> Unit,
     onStartVoiceChat: () -> Unit,
     onStopVoiceChat: () -> Unit,
     onToggleContinuousVoice: () -> Unit,
@@ -102,7 +103,6 @@ fun ChatScreen(
     onSpeakMessage: (String) -> Unit,
     onSaveMessageToNotes: (ChatMessage) -> Unit,
     onDistillNotes: () -> Unit,
-    onOpenQuiz: () -> Unit,
     onPlayAudioOverview: () -> Unit,
     onSendToNotebookLm: () -> Unit,
     onFindRelatedPapers: () -> Unit,
@@ -121,6 +121,7 @@ fun ChatScreen(
 
     var inputText by remember { mutableStateOf("") }
     var showOverflowMenu by remember { mutableStateOf(false) }
+    var showQuickPrompts by remember { mutableStateOf(false) }
 
     LaunchedEffect(uiState.activeMessages.size, uiState.isTeacherThinking) {
         if (uiState.activeMessages.isNotEmpty()) {
@@ -165,7 +166,7 @@ fun ChatScreen(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "${doc.totalSections} secciones · ${formatCompactSize(uiState.activeNoteFileBytes)} notas · Toca para leer",
+                        text = "${doc.totalSections} secc. · ${uiState.settings.teacherTone.label}",
                         style = MaterialTheme.typography.labelSmall,
                         color = colors.textSecondary,
                         maxLines = 1,
@@ -174,39 +175,40 @@ fun ChatScreen(
                 }
             }
 
+            // Selector minimalista de enriquecimiento bibliográfico formal en APA 7ª ed.
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (uiState.settings.enrichWithFormalApa7) colors.accentSoft else Color.Transparent)
+                    .border(
+                        width = 0.6.dp,
+                        color = if (uiState.settings.enrichWithFormalApa7) colors.accent else colors.divider,
+                        shape = RoundedCornerShape(10.dp)
+                    )
+                    .clickable(onClick = onToggleApa7Enrichment)
+                    .padding(horizontal = 7.dp, vertical = 4.dp)
+            ) {
+                Text(
+                    text = "APA 7",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (uiState.settings.enrichWithFormalApa7) colors.accent else colors.textMuted
+                )
+            }
+
             // Modo Diálogo Oral continuo
-            IconButton(onClick = onToggleContinuousVoice) {
+            IconButton(onClick = onToggleContinuousVoice, modifier = Modifier.size(38.dp)) {
                 Icon(
                     imageVector = Icons.Rounded.RecordVoiceOver,
                     contentDescription = "Modo diálogo oral",
                     tint = if (uiState.continuousVoiceMode) colors.accent else colors.textSecondary,
-                    modifier = Modifier.size(22.dp)
+                    modifier = Modifier.size(20.dp)
                 )
             }
 
-            // Notas compactas (.md / .txt)
-            IconButton(onClick = onOpenNotes) {
-                Box {
-                    Icon(
-                        imageVector = Icons.Rounded.NoteAlt,
-                        contentDescription = "Notas compactas",
-                        tint = colors.textSecondary,
-                        modifier = Modifier.size(22.dp)
-                    )
-                    if (uiState.activeNotes.isNotEmpty()) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .size(8.dp)
-                                .clip(CircleShape)
-                                .background(colors.accent)
-                        )
-                    }
-                }
-            }
-
             Box {
-                IconButton(onClick = { showOverflowMenu = true }) {
+                IconButton(onClick = { showOverflowMenu = true }, modifier = Modifier.size(38.dp)) {
                     Icon(Icons.Rounded.MoreVert, contentDescription = "Más", tint = colors.textSecondary)
                 }
                 DropdownMenu(
@@ -215,11 +217,7 @@ fun ChatScreen(
                     modifier = Modifier.background(colors.surface)
                 ) {
                     DropdownMenuItem(
-                        text = { Text("Abrir lector completo", color = colors.textPrimary) },
-                        onClick = { showOverflowMenu = false; onOpenReader() }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Escuchar documento en voz alta", color = colors.textPrimary) },
+                        text = { Text("Escuchar documento completo", color = colors.textPrimary) },
                         onClick = { showOverflowMenu = false; onReadDocumentAloud() }
                     )
                     DropdownMenuItem(
@@ -227,20 +225,16 @@ fun ChatScreen(
                         onClick = { showOverflowMenu = false; onPlayAudioOverview() }
                     )
                     DropdownMenuItem(
-                        text = { Text("Quiz diagnóstico / Google Forms", color = colors.textPrimary) },
-                        onClick = { showOverflowMenu = false; onOpenQuiz() }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Enviar a NotebookLM / Forms / Scholar", color = colors.textPrimary) },
-                        onClick = { showOverflowMenu = false; onSendToNotebookLm() }
-                    )
-                    DropdownMenuItem(
                         text = { Text("Sintetizar lo aprendido (.md)", color = colors.textPrimary) },
                         onClick = { showOverflowMenu = false; onDistillNotes() }
                     )
                     DropdownMenuItem(
-                        text = { Text("Buscar papers relacionados", color = colors.textPrimary) },
+                        text = { Text("Buscar fuentes APA 7 relacionadas", color = colors.textPrimary) },
                         onClick = { showOverflowMenu = false; onFindRelatedPapers() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("NotebookLM · Forms · Scholar", color = colors.textPrimary) },
+                        onClick = { showOverflowMenu = false; onSendToNotebookLm() }
                     )
                     DropdownMenuItem(
                         text = { Text("Exportar notas (.txt)", color = colors.textPrimary) },
@@ -249,7 +243,14 @@ fun ChatScreen(
                 }
             }
         }
-        HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
+
+        // Pestañas minimalistas unificadas del espacio de trabajo
+        DocumentWorkspaceTabs(
+            activeTab = DocumentTab.DIALOGO,
+            glossaryCount = uiState.activeGlossary.size,
+            noteCount = uiState.activeNotes.size,
+            onSelectTab = onSwitchTab
+        )
 
         // Barra fija de lectura en voz alta (estilo reproductor de audio Telegram)
         TtsMiniPlayerBar(
@@ -275,12 +276,18 @@ fun ChatScreen(
                     message = msg,
                     showReasoningByDefault = uiState.settings.showReasoningSummary,
                     onCitationClick = onOpenReaderAtCitation,
+                    onOpenApaDoi = onOpenWebUrl,
                     onSpeak = { onSpeakMessage(msg.content) },
                     onSaveToNotes = { onSaveMessageToNotes(msg) },
                     onCopy = {
                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                         cm.setPrimaryClip(ClipData.newPlainText("Cátedra", msg.content))
                         onShowMessage("Mensaje copiado al portapapeles.")
+                    },
+                    onCopyText = { label, text ->
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        cm.setPrimaryClip(ClipData.newPlainText(label, text))
+                        onShowMessage("$label copiada en APA 7.")
                     }
                 )
             }
@@ -337,26 +344,27 @@ fun ChatScreen(
             }
         }
 
-        // Acciones pedagógicas rápidas ultra-discretas
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(colors.surface)
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 10.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(7.dp)
-        ) {
-            QuickTutorChip("Resumen") { onSendMessage("/resumen") }
-            QuickTutorChip("Quiz / Forms") { onOpenQuiz() }
-            QuickTutorChip("Preguntas") { onSendMessage("/preguntas") }
-            QuickTutorChip("Evaluar comprensión") { onSendMessage("/evaluar") }
-            QuickTutorChip("Crítica") { onSendMessage("/critica") }
-            QuickTutorChip("Audio-Resumen") { onPlayAudioOverview() }
-            QuickTutorChip("Guardar aprendido") { onDistillNotes() }
+        // Tira pedagógica desplegable bajo demanda (mantiene la pantalla 100% minimalista el resto del tiempo)
+        if (showQuickPrompts || uiState.activeMessages.size <= 1) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(colors.surface)
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                QuickTutorChip("Resumen") { showQuickPrompts = false; onSendMessage("/resumen") }
+                QuickTutorChip("Terminología") { showQuickPrompts = false; onSendMessage("/glosario") }
+                QuickTutorChip("Fuentes APA 7") { showQuickPrompts = false; onSendMessage("/apa") }
+                QuickTutorChip("Evaluar comprensión") { showQuickPrompts = false; onSendMessage("/evaluar") }
+                QuickTutorChip("Debate crítico") { showQuickPrompts = false; onSendMessage("/debate") }
+                QuickTutorChip("Audio-Resumen") { showQuickPrompts = false; onPlayAudioOverview() }
+            }
         }
         HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
 
-        // Barra de escritura estilo Telegram (Adjunto/Lector + Campo limpio + Mic/Enviar dinámico)
+        // Barra de escritura minimalista (Asistente pedagógico desplegable + Campo limpio + Mic/Enviar)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -365,12 +373,15 @@ fun ChatScreen(
                 .padding(horizontal = 6.dp, vertical = 6.dp),
             verticalAlignment = Alignment.Bottom
         ) {
-            IconButton(onClick = onOpenReader, modifier = Modifier.size(42.dp)) {
+            IconButton(
+                onClick = { showQuickPrompts = !showQuickPrompts },
+                modifier = Modifier.size(42.dp)
+            ) {
                 Icon(
-                    Icons.AutoMirrored.Rounded.MenuBook,
-                    contentDescription = "Abrir lector",
-                    tint = colors.textSecondary,
-                    modifier = Modifier.size(22.dp)
+                    Icons.Rounded.AutoAwesome,
+                    contentDescription = "Acciones pedagógicas",
+                    tint = if (showQuickPrompts) colors.accent else colors.textMuted,
+                    modifier = Modifier.size(20.dp)
                 )
             }
 
@@ -442,12 +453,15 @@ private fun TelegramMessageBubble(
     message: ChatMessage,
     showReasoningByDefault: Boolean,
     onCitationClick: (String) -> Unit,
+    onOpenApaDoi: (String) -> Unit,
     onSpeak: () -> Unit,
     onSaveToNotes: () -> Unit,
-    onCopy: () -> Unit
+    onCopy: () -> Unit,
+    onCopyText: (String, String) -> Unit
 ) {
     val colors = LocalCatedraColors.current
     var showReasoning by remember(message.id) { mutableStateOf(showReasoningByDefault) }
+    var showApaRefs by remember(message.id) { mutableStateOf(false) }
 
     if (message.role == MessageRole.SYSTEM) {
         Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -561,6 +575,72 @@ private fun TelegramMessageBubble(
                                 color = colors.citationText,
                                 fontWeight = FontWeight.SemiBold
                             )
+                        }
+                    }
+                }
+            }
+
+            // Referencias de repositorios formales verificados en norma APA 7ª edición (colapsables y minimalistas)
+            if (!isUser && message.apaReferences.isNotEmpty()) {
+                Spacer(Modifier.height(7.dp))
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(colors.surfaceElevated)
+                        .clickable { showApaRefs = !showApaRefs }
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (showApaRefs) {
+                            "▾ Ocultar fuentes formales APA 7 (${message.apaReferences.size})"
+                        } else {
+                            "▸ Fuentes formales APA 7 (${message.apaReferences.size})"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.accent,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+                if (showApaRefs) {
+                    Spacer(Modifier.height(6.dp))
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(colors.surfaceElevated)
+                            .padding(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        message.apaReferences.forEach { ref ->
+                            val doiUrl = Regex("""https://doi\.org/\S+|https?://\S+""").find(ref)?.value?.trimEnd('.')
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        if (!doiUrl.isNullOrBlank()) onOpenApaDoi(doiUrl)
+                                        else onCopyText("Referencia", ref)
+                                    }
+                            ) {
+                                FormattedStudyText(text = ref, color = colors.textSecondary)
+                                Text(
+                                    text = if (!doiUrl.isNullOrBlank()) "Toca para abrir fuente oficial · Mantén o copia abajo" else "Toca para copiar cita APA 7",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontSize = 10.sp,
+                                    color = colors.textMuted
+                                )
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(colors.accentSoft)
+                                .clickable {
+                                    onCopyText("Bibliografía APA 7", message.apaReferences.joinToString("\n\n"))
+                                }
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                        ) {
+                            Text("Copiar todas en APA 7", style = MaterialTheme.typography.labelSmall, color = colors.accent)
                         }
                     }
                 }

@@ -48,6 +48,8 @@ class SettingsStore(context: Context) {
             useNvidiaRerank = prefs.getBoolean("use_nvidia_rerank", true),
             useNvidiaVisionSkill = prefs.getBoolean("use_nvidia_vision_skill", true),
             showReasoningSummary = prefs.getBoolean("show_reasoning", false),
+            enrichWithFormalApa7 = prefs.getBoolean("enrich_formal_apa7", true),
+            autoExtractGlossary = prefs.getBoolean("auto_extract_glossary", true),
             openAiApiKey = prefs.getString("openai_key", "") ?: "",
             openAiModel = prefs.getString("openai_model", "gpt-4o-mini") ?: "gpt-4o-mini",
             openAiBaseUrl = prefs.getString("openai_base_url", "https://api.openai.com/v1")
@@ -79,6 +81,8 @@ class SettingsStore(context: Context) {
             .putBoolean("use_nvidia_rerank", settings.useNvidiaRerank)
             .putBoolean("use_nvidia_vision_skill", settings.useNvidiaVisionSkill)
             .putBoolean("show_reasoning", settings.showReasoningSummary)
+            .putBoolean("enrich_formal_apa7", settings.enrichWithFormalApa7)
+            .putBoolean("auto_extract_glossary", settings.autoExtractGlossary)
             .putString("openai_key", settings.openAiApiKey.trim())
             .putString("openai_model", settings.openAiModel.trim())
             .putString("openai_base_url", settings.openAiBaseUrl.trim())

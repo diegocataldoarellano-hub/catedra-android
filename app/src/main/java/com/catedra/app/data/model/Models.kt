@@ -76,6 +76,7 @@ data class ChatMessage(
     val reasoning: String? = null,       // Optional collapsed NVIDIA Nemotron / DeepSeek thinking
     val timestamp: Long,
     val citedLabels: List<String> = emptyList(),
+    val apaReferences: List<String> = emptyList(), // Verified formal repository references in strict APA 7th ed.
     val isVoiceInput: Boolean = false,
     val attachedSectionIndex: Int? = null,
     val isSavedToNotes: Boolean = false,
@@ -105,8 +106,13 @@ data class PaperResult(
     val id: String,
     val title: String,
     val authors: String,
+    val apaAuthors: String = "",
     val year: Int?,
     val venue: String,
+    val volume: String = "",
+    val issue: String = "",
+    val pages: String = "",
+    val publisher: String = "",
     val citationCount: Int,
     val abstractText: String,
     val openAccessPdfUrl: String?,
@@ -117,6 +123,7 @@ data class PaperResult(
     val openAccessEpubUrl: String? = null,
     val openAccessTxtUrl: String? = null,
     val isBook: Boolean = false,
+    val isFormalAcademic: Boolean = true,
     val verificationBadge: String = ""
 ) {
     val hasDirectDownload: Boolean
@@ -143,9 +150,22 @@ enum class AiProvider(val displayName: String, val subtitle: String) {
 }
 
 enum class TeacherTone(val label: String, val description: String) {
-    SOCRATICO("Docente Socrático", "Conversacional, guía con preguntas y detecta errores de comprensión"),
-    EXPERTO_DIRECTO("Cátedra Directa", "Claro, profundo y estructurado con citas exactas"),
-    EXAMEN_RIGUROSO("Tutor de Examen", "Exigente: te desafía a explicar con tus palabras y critica argumentos")
+    SOCRATICO(
+        "Tutor Socrático · LearnLM",
+        "Aprendizaje activo: guía paso a paso, aclara terminología y diagnostica errores de comprensión"
+    ),
+    CATEDRA_TERMINOLOGICA(
+        "Cátedra y Glosario APA 7",
+        "Dominio terminológico exhaustivo, distinciones conceptuales y contraste con literatura formal en APA 7"
+    ),
+    EXPERTO_DIRECTO(
+        "Síntesis Directa",
+        "Explicación clara, concisa y estructurada con citas exactas del documento"
+    ),
+    EXAMEN_RIGUROSO(
+        "Defensa Oral / Examen",
+        "Exigente: desafía tus argumentos con preguntas graduales y evalúa precisión conceptual"
+    )
 }
 
 enum class AppThemeMode(val label: String) {
@@ -162,9 +182,11 @@ data class AppSettings(
     val nvidiaApiKey: String = "",
     val nvidiaModel: String = "nvidia/nemotron-3.5-super-vl-120b-a12b",
     val nvidiaVisionModel: String = "nvidia/nemotron-3.5-super-vl-120b-a12b",
-    val useNvidiaRerank: Boolean = true,            // Skill NVIDIA Nemotron-3-Embed-1B (2048-dim) para citas quirúrgicas
+    val useNvidiaRerank: Boolean = true,            // Skill NVIDIA Nemotron-3.5-Embed-8B (4096-dim) para citas quirúrgicas
     val useNvidiaVisionSkill: Boolean = true,       // Skill Visión NVIDIA VLM para gráficos, tablas y escaneos
     val showReasoningSummary: Boolean = false,      // Razonamiento colapsable de Nemotron 3 / 3.5
+    val enrichWithFormalApa7: Boolean = true,       // Consulta repositorios formales verificados y cita en APA 7ª ed.
+    val autoExtractGlossary: Boolean = true,        // Extrae y mantiene el glosario técnico del documento para el diálogo
     val openAiApiKey: String = "",
     val openAiModel: String = "gpt-4o-mini",
     val openAiBaseUrl: String = "https://api.openai.com/v1",
@@ -246,6 +268,43 @@ data class FlashcardItem(
     val difficultyLabel: String = "Medio"
 )
 
+data class GlossaryTerm(
+    val term: String,
+    val definitionInDoc: String,
+    val disciplinaryContext: String,
+    val confusionWarning: String = "",
+    val relatedTerms: List<String> = emptyList(),
+    val citationRef: String = ""
+)
+
+data class MindMapBranch(
+    val id: String,
+    val title: String,
+    val summary: String,
+    val subconcepts: List<String> = emptyList(),
+    val citationRef: String = ""
+)
+
+data class MindMapData(
+    val centralTopic: String,
+    val centralThesis: String,
+    val branches: List<MindMapBranch> = emptyList()
+)
+
+enum class StudioArtifactType(val shortLabel: String, val fullTitle: String) {
+    GUIA_ESTUDIO("Guía", "Guía de Estudio Integral"),
+    BRIEFING("Briefing", "Briefing Ejecutivo"),
+    FAQ("FAQ", "Preguntas Clave (FAQ)"),
+    CRONOLOGIA("Secuencia", "Línea de Tiempo / Secuencia Lógica"),
+    DEBATE_CRITICO("Debate", "Crítica Epistémica y Debate APA 7")
+}
+
+enum class AudioOverviewStyle(val label: String) {
+    PROFUNDO("Profundo"),
+    BREVE("Breve"),
+    CRITICA_DEBATE("Crítica y debate")
+}
+
 data class QuizSessionState(
     val documentId: String = "",
     val documentTitle: String = "",
@@ -256,11 +315,19 @@ data class QuizSessionState(
     val revealedHints: Set<Int> = emptySet(),
     val isLoading: Boolean = false,
     val error: String? = null,
-    // Studio NotebookLM: Tarjetas (Flashcards) y Guía de Estudio
+    // Studio NotebookLM: Tarjetas, Glosario, Mapa Conceptual y Artefactos de Síntesis
     val flashcards: List<FlashcardItem> = emptyList(),
+    val masteredFlashcardIds: Set<Int> = emptySet(),
     val isLoadingFlashcards: Boolean = false,
+    val glossary: List<GlossaryTerm> = emptyList(),
+    val isLoadingGlossary: Boolean = false,
+    val mindMap: MindMapData? = null,
+    val isLoadingMindMap: Boolean = false,
+    val selectedArtifactType: StudioArtifactType = StudioArtifactType.GUIA_ESTUDIO,
+    val artifactsByType: Map<StudioArtifactType, String> = emptyMap(),
     val studyGuideMarkdown: String = "",
-    val isLoadingStudyGuide: Boolean = false
+    val isLoadingStudyGuide: Boolean = false,
+    val selectedAudioStyle: AudioOverviewStyle = AudioOverviewStyle.PROFUNDO
 )
 
 data class LocalDocEntry(

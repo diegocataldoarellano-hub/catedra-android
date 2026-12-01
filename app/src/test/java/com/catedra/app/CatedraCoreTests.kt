@@ -6,6 +6,7 @@ import com.catedra.app.data.local.formatCompactSize
 import com.catedra.app.data.model.DocSection
 import com.catedra.app.data.model.DocType
 import com.catedra.app.data.model.NoteCategory
+import com.catedra.app.data.model.PaperResult
 import com.catedra.app.data.parser.UniversalDocumentParser
 import com.catedra.app.data.remote.AcademicPaperService
 import kotlinx.coroutines.runBlocking
@@ -385,5 +386,85 @@ class CatedraCoreTests {
         val sections = UniversalDocumentParser.parseEpub(ByteArrayInputStream(zipBytes))
         assertEquals(1, sections.size)
         assertTrue(sections[0].content.contains("Capítulo Uno"))
+    }
+
+    @Test
+    fun testStrictApa7FormattingFormalRepositoriesGlossaryAndMindMap() = runBlocking {
+        val service = AcademicPaperService()
+
+        // 1. Verificar conversión estricta de nombres de autores a APA 7 (Apellido, I.)
+        assertEquals("Popper, K. R.", service.normalizePersonNameToApa7("Karl Raimund Popper"))
+        assertEquals("Bliss, T. V.", service.normalizePersonNameToApa7("Bliss TV"))
+        assertEquals(
+            "Bliss, T. V., & Lømo, T.",
+            service.joinApa7Authors(listOf("Bliss, T. V.", "Lømo, T."), 2)
+        )
+
+        // 2. Verificar artículo en APA 7 con volumen, número, páginas y DOI sin punto final
+        val article = PaperResult(
+            id = "test_art",
+            title = "Long-lasting potentiation of synaptic transmission.",
+            authors = "Timothy V. Bliss, Terje Lømo",
+            apaAuthors = "Bliss, T. V., & Lømo, T.",
+            year = 1973,
+            venue = "The Journal of Physiology",
+            volume = "232",
+            issue = "2",
+            pages = "331–356",
+            citationCount = 6000,
+            abstractText = "Classic LTP study.",
+            openAccessPdfUrl = null,
+            landingPageUrl = null,
+            doi = "10.1113/jphysiol.1973.sp010273",
+            source = "CrossRef"
+        )
+        val apaArt = service.formatApaCitation(article)
+        assertTrue(apaArt.startsWith("Bliss, T. V., & Lømo, T. (1973). Long-lasting potentiation of synaptic transmission."))
+        assertTrue(apaArt.contains("*The Journal of Physiology*, *232*(2), 331–356."))
+        assertTrue("DOI en APA 7 no lleva punto final", apaArt.endsWith("https://doi.org/10.1113/jphysiol.1973.sp010273"))
+        assertEquals("(Bliss et al., 1973)", service.formatInTextApa7(article))
+
+        // 3. Verificar libro en APA 7 (PROHIBIDO incluir ISBN en la referencia APA 7)
+        val book = PaperResult(
+            id = "test_book",
+            title = "La lógica de la investigación científica",
+            authors = "Karl Popper",
+            year = 1962,
+            venue = "Tecnos",
+            publisher = "Tecnos",
+            citationCount = 1200,
+            abstractText = "Epistemología.",
+            openAccessPdfUrl = null,
+            landingPageUrl = "https://archive.org/details/popper",
+            doi = null,
+            source = "Open Library",
+            isbn = "9788430907113",
+            isBook = true
+        )
+        val apaBook = service.formatApaCitation(book)
+        assertFalse("APA 7 prohíbe ISBN en referencias", apaBook.contains("ISBN"))
+        assertTrue(apaBook.contains("*La lógica de la investigación científica*. Tecnos."))
+
+        // 4. Verificar consulta en vivo de repositorios formales con DOI para el Pedagogo Virtual
+        val formalSources = service.searchFormalAcademicSourcesApa7("metacognition active learning", maxSources = 3)
+        assertTrue("Debe hallar fuentes formales arbitradas con DOI", formalSources.isNotEmpty())
+        assertTrue(formalSources.all { it.hasVerifiedDoi && it.isFormalAcademic })
+
+        // 5. Verificar parsers de Glosario Técnico y Mapa Conceptual de Studio
+        val engine = DocenteAiEngine()
+        val glossaryRaw = """
+            [{"term":"Falsabilidad","definitionInDoc":"Posibilidad lógica de refutar un enunciado universal.","disciplinaryContext":"Criterio de demarcación en filosofía de la ciencia.","confusionWarning":"No equivale a que la teoría sea falsa.","relatedTerms":["Corroboración","Inducción"],"citation":"Pág. 4"}]
+        """.trimIndent()
+        val glossary = engine.parseGlossaryJson(glossaryRaw)
+        assertEquals(1, glossary.size)
+        assertEquals("Falsabilidad", glossary[0].term)
+        assertEquals("Pág. 4", glossary[0].citationRef)
+
+        val mindMapRaw = """
+            {"centralTopic":"Demarcación Científica","centralThesis":"La ciencia avanza por conjeturas y refutaciones.","branches":[{"id":"b1","title":"Crítica al inductivismo","summary":"Ninguna cantidad de casos particulares prueba una ley universal.","subconcepts":["Cisnes negros","Problema de Hume"],"citation":"Pág. 2"}]}
+        """.trimIndent()
+        val mindMap = engine.parseMindMapJson(mindMapRaw, "Popper")
+        assertTrue(mindMap != null && mindMap.branches.size == 1)
+        assertEquals("Crítica al inductivismo", mindMap!!.branches[0].title)
     }
 }

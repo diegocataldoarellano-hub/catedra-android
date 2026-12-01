@@ -57,6 +57,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.catedra.app.data.model.AudioOverviewStyle
 import com.catedra.app.data.model.StudyDocument
 import com.catedra.app.ui.CatedraUiState
 import com.catedra.app.ui.theme.LocalCatedraColors
@@ -74,7 +75,7 @@ fun EcosystemHubScreen(
     onOpenUrl: (String) -> Unit,
     onBuildNotebookLmBundle: (StudyDocument) -> String,
     onUploadNotebookLmToDrive: (StudyDocument) -> Unit,
-    onPlayAudioOverview: (StudyDocument) -> Unit,
+    onPlayAudioOverview: (StudyDocument, AudioOverviewStyle) -> Unit,
     onLaunchQuizForDocument: (StudyDocument) -> Unit,
     onOpenDriveForForms: () -> Unit,
     onSearchGoogleScholar: (String) -> Unit,
@@ -183,13 +184,37 @@ fun EcosystemHubScreen(
                 subtitle = "Envía tu lectura y tus notas críticas a NotebookLM vía Google Drive o portapapeles, o escucha un Audio-Resumen estilo NotebookLM aquí mismo."
             ) {
                 if (selectedDoc != null) {
+                    var audioStyle by remember { mutableStateOf(AudioOverviewStyle.PROFUNDO) }
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        AudioOverviewStyle.entries.forEach { st ->
+                            val sel = st == audioStyle
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(if (sel) colors.accentSoft else colors.surface)
+                                    .border(0.6.dp, if (sel) colors.accent else colors.divider, RoundedCornerShape(14.dp))
+                                    .clickable { audioStyle = st }
+                                    .padding(horizontal = 11.dp, vertical = 5.dp)
+                            ) {
+                                Text(
+                                    text = st.label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (sel) colors.accent else colors.textSecondary,
+                                    fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal
+                                )
+                            }
+                        }
+                    }
                     HubActionButton(
                         icon = Icons.Rounded.Headphones,
-                        label = if (uiState.isTeacherThinking) "Generando Audio-Resumen..." else "Escuchar Audio-Resumen (estilo NotebookLM)",
+                        label = if (uiState.isTeacherThinking) "Generando Audio-Resumen..." else "Escuchar Audio-Resumen (${audioStyle.label})",
                         primary = true,
                         loading = uiState.isTeacherThinking
                     ) {
-                        onPlayAudioOverview(selectedDoc)
+                        onPlayAudioOverview(selectedDoc, audioStyle)
                     }
                     HubActionButton(
                         icon = Icons.Rounded.CloudUpload,

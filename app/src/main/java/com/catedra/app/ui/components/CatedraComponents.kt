@@ -2,9 +2,11 @@ package com.catedra.app.ui.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -12,6 +14,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -45,11 +48,114 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.catedra.app.data.model.DocType
 import com.catedra.app.media.TtsUiState
+import com.catedra.app.ui.DocumentTab
 import com.catedra.app.ui.theme.LocalCatedraColors
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+
+data class MinimalTabItem<T>(
+    val id: T,
+    val label: String,
+    val badgeCount: Int = 0
+)
+
+/**
+ * Barra de pestañas minimalista (tipografía limpia + línea inferior fina de 2dp, cero cajas recargadas).
+ */
+@Composable
+fun <T> MinimalistTabBar(
+    items: List<MinimalTabItem<T>>,
+    selectedId: T,
+    onSelect: (T) -> Unit,
+    modifier: Modifier = Modifier,
+    containerColor: Color = LocalCatedraColors.current.topBar
+) {
+    val colors = LocalCatedraColors.current
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(containerColor)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 14.dp),
+            horizontalArrangement = Arrangement.spacedBy(20.dp),
+            verticalAlignment = Alignment.Bottom
+        ) {
+            items.forEach { item ->
+                val selected = item.id == selectedId
+                Column(
+                    modifier = Modifier
+                        .width(IntrinsicSize.Max)
+                        .clickable { onSelect(item.id) }
+                        .padding(top = 6.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(bottom = 7.dp)
+                    ) {
+                        Text(
+                            text = item.label,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontSize = 13.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (selected) colors.textPrimary else colors.textMuted,
+                            maxLines = 1
+                        )
+                        if (item.badgeCount > 0) {
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = "${item.badgeCount}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontSize = 10.5.sp,
+                                color = if (selected) colors.accent else colors.textMuted,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(2.dp)
+                            .clip(RoundedCornerShape(topStart = 2.dp, topEnd = 2.dp))
+                            .background(if (selected) colors.accent else Color.Transparent)
+                    )
+                }
+            }
+        }
+        HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
+    }
+}
+
+/**
+ * Pestañas unificadas minimalistas para cualquier documento abierto:
+ * Diálogo · Lector · Estudio · Glosario · Notas
+ */
+@Composable
+fun DocumentWorkspaceTabs(
+    activeTab: DocumentTab,
+    glossaryCount: Int = 0,
+    noteCount: Int = 0,
+    onSelectTab: (DocumentTab) -> Unit
+) {
+    val tabs = listOf(
+        MinimalTabItem(DocumentTab.DIALOGO, "Diálogo"),
+        MinimalTabItem(DocumentTab.LECTOR, "Lector"),
+        MinimalTabItem(DocumentTab.ESTUDIO, "Estudio"),
+        MinimalTabItem(DocumentTab.GLOSARIO, "Glosario", glossaryCount),
+        MinimalTabItem(DocumentTab.NOTAS, "Notas", noteCount)
+    )
+    MinimalistTabBar(
+        items = tabs,
+        selectedId = activeTab,
+        onSelect = onSelectTab
+    )
+}
 
 @Composable
 fun DocAvatar(

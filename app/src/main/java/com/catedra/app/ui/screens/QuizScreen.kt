@@ -10,6 +10,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -30,7 +32,9 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -41,7 +45,9 @@ import androidx.compose.material.icons.rounded.Lightbulb
 import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.Quiz
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Style
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -51,6 +57,8 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -67,24 +75,33 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.catedra.app.data.model.FlashcardItem
+import com.catedra.app.data.model.GlossaryTerm
+import com.catedra.app.data.model.MindMapBranch
+import com.catedra.app.data.model.MindMapData
 import com.catedra.app.data.model.QuizDifficulty
 import com.catedra.app.data.model.QuizQuestion
 import com.catedra.app.data.model.QuizSessionState
+import com.catedra.app.data.model.StudioArtifactType
+import com.catedra.app.ui.DocumentTab
+import com.catedra.app.ui.components.DocumentWorkspaceTabs
 import com.catedra.app.ui.components.FormattedStudyText
+import com.catedra.app.ui.components.MinimalTabItem
+import com.catedra.app.ui.components.MinimalistTabBar
 import com.catedra.app.ui.theme.LocalCatedraColors
 
 /**
- * Studio de Estudio estilo NotebookLM:
- * 1) Quiz Progresivo (Fácil -> Medio -> Difícil) con selector de cantidad (5/8/10/15),
- *    pistas pedagógicas antes de responder, diagnóstico de errores y exportación a Google Forms.
- * 2) Tarjetas (Flashcards) interactivas con giro, pista y guardado de conceptos dominados en .md.
- * 3) Guía de Estudio completa (Mapa de ideas, Glosario citado, Preguntas de desarrollo) con lectura TTS.
+ * Espacio minimalista unificado de Estudio Activo (NotebookLM + Gemini LearnLM) y Glosario Técnico:
+ * - Pestaña Estudio: Quiz progresivo con pistas, Tarjetas con filtro de dominio, Mapa Conceptual interactivo y 5 formatos de Síntesis (Guía, Briefing, FAQ, Secuencia, Debate APA 7).
+ * - Pestaña Glosario: Terminología técnica según el documento vs. disciplina académica + advertencias de confusión.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun QuizScreen(
     quizState: QuizSessionState,
+    initialSubTab: String = "Quiz",
+    noteCount: Int = 0,
     onBack: () -> Unit,
+    onSwitchTab: (DocumentTab) -> Unit,
     onUpdateConfigAndGenerate: (count: Int, difficulty: QuizDifficulty) -> Unit,
     onSelectOption: (questionId: Int, optionIndex: Int) -> Unit,
     onToggleHint: (questionId: Int) -> Unit,
@@ -92,8 +109,14 @@ fun QuizScreen(
     onCitationClick: (String) -> Unit,
     onSaveMistakesToNotes: () -> Unit,
     onGenerateFlashcards: () -> Unit,
+    onToggleFlashcardMastered: (Int) -> Unit,
     onSaveFlashcardMastered: (FlashcardItem) -> Unit,
-    onGenerateStudyGuide: () -> Unit,
+    onGenerateGlossary: () -> Unit,
+    onAskDocenteAboutTerm: (GlossaryTerm) -> Unit,
+    onSaveTermToNotes: (GlossaryTerm) -> Unit,
+    onGenerateMindMap: () -> Unit,
+    onAskDocenteAboutBranch: (MindMapBranch) -> Unit,
+    onSelectAndGenerateArtifact: (StudioArtifactType, Boolean) -> Unit,
     onSpeakStudyGuide: (String) -> Unit,
     onSaveStudyGuideToNotes: () -> Unit,
     onBuildFormsAppsScript: () -> String,
@@ -103,26 +126,29 @@ fun QuizScreen(
     val colors = LocalCatedraColors.current
     val context = LocalContext.current
 
-    var activeTab by remember(quizState.documentId) { mutableStateOf("Quiz") } // "Quiz", "Tarjetas", "Guía"
+    var activeTab by remember(quizState.documentId, initialSubTab) { mutableStateOf(initialSubTab) }
     var selectedCount by remember(quizState.documentId, quizState.questionCount) { mutableIntStateOf(quizState.questionCount) }
     var selectedDifficulty by remember(quizState.documentId, quizState.difficulty) { mutableStateOf(quizState.difficulty) }
+    var showQuizConfigExpanded by remember { mutableStateOf(false) }
     var showFormsSheet by remember { mutableStateOf(false) }
 
+    val isGlossaryWorkspace = activeTab == "Glosario"
     val answeredCount = quizState.selectedAnswers.size
-    val correctCount = quizState.questions.count { q ->
-        quizState.selectedAnswers[q.id] == q.correctIndex
-    }
+    val correctCount = quizState.questions.count { q -> quizState.selectedAnswers[q.id] == q.correctIndex }
     val mistakesCount = quizState.questions.count { q ->
         val sel = quizState.selectedAnswers[q.id]
         sel != null && sel != q.correctIndex
     }
+
+    val isBusy = quizState.isLoading || quizState.isLoadingFlashcards ||
+        quizState.isLoadingGlossary || quizState.isLoadingMindMap || quizState.isLoadingStudyGuide
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.background)
     ) {
-        // Top Bar
+        // Top Bar minimalista
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -131,277 +157,330 @@ fun QuizScreen(
                 .padding(horizontal = 4.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = onBack) {
+            IconButton(onClick = onBack, modifier = Modifier.size(40.dp)) {
                 Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Volver", tint = colors.textPrimary)
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Studio · Quiz y Guía",
+                    text = quizState.documentTitle.ifBlank { "Estudio y Glosario" },
                     style = MaterialTheme.typography.titleMedium,
-                    color = colors.textPrimary
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "${quizState.documentTitle} · $correctCount/${quizState.questions.size} correctas",
+                    text = if (isGlossaryWorkspace) {
+                        "Terminología y glosario (${quizState.glossary.size} términos)"
+                    } else {
+                        "Estudio activo · $correctCount/${quizState.questions.size} aciertos"
+                    },
                     style = MaterialTheme.typography.labelSmall,
                     color = colors.textSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            if (quizState.questions.isNotEmpty()) {
-                IconButton(onClick = { showFormsSheet = true }) {
-                    Icon(Icons.Rounded.Description, contentDescription = "Exportar a Google Forms", tint = colors.accent)
+            if (!isGlossaryWorkspace && activeTab == "Quiz" && quizState.questions.isNotEmpty()) {
+                IconButton(onClick = { showFormsSheet = true }, modifier = Modifier.size(36.dp)) {
+                    Icon(Icons.Rounded.Description, contentDescription = "Exportar a Google Forms", tint = colors.accent, modifier = Modifier.size(20.dp))
                 }
             }
             IconButton(
                 onClick = {
                     when (activeTab) {
+                        "Glosario" -> onGenerateGlossary()
                         "Quiz" -> onUpdateConfigAndGenerate(selectedCount, selectedDifficulty)
                         "Tarjetas" -> onGenerateFlashcards()
-                        else -> onGenerateStudyGuide()
+                        "Mapa" -> onGenerateMindMap()
+                        else -> onSelectAndGenerateArtifact(quizState.selectedArtifactType, true)
                     }
                 },
-                enabled = !quizState.isLoading && !quizState.isLoadingFlashcards && !quizState.isLoadingStudyGuide
+                enabled = !isBusy,
+                modifier = Modifier.size(36.dp)
             ) {
-                Icon(Icons.Rounded.Refresh, contentDescription = "Regenerar", tint = colors.textSecondary)
+                Icon(Icons.Rounded.Refresh, contentDescription = "Regenerar", tint = colors.textSecondary, modifier = Modifier.size(20.dp))
             }
         }
 
-        // Pestañas estilo NotebookLM Studio (Quiz / Tarjetas / Guía)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(colors.topBar)
-                .padding(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(22.dp)
-        ) {
-            listOf("Quiz", "Tarjetas", "Guía").forEach { tab ->
-                val sel = tab == activeTab
-                Column(
-                    modifier = Modifier
-                        .clickable {
-                            activeTab = tab
-                            if (tab == "Tarjetas" && quizState.flashcards.isEmpty() && !quizState.isLoadingFlashcards) {
-                                onGenerateFlashcards()
-                            } else if (tab == "Guía" && quizState.studyGuideMarkdown.isBlank() && !quizState.isLoadingStudyGuide) {
-                                onGenerateStudyGuide()
-                            }
+        // Pestañas superiores unificadas del documento (Diálogo · Lector · Estudio · Glosario · Notas)
+        DocumentWorkspaceTabs(
+            activeTab = if (isGlossaryWorkspace) DocumentTab.GLOSARIO else DocumentTab.ESTUDIO,
+            glossaryCount = quizState.glossary.size,
+            noteCount = noteCount,
+            onSelectTab = { tab ->
+                when (tab) {
+                    DocumentTab.GLOSARIO -> {
+                        activeTab = "Glosario"
+                        if (quizState.glossary.isEmpty() && !quizState.isLoadingGlossary) onGenerateGlossary()
+                    }
+                    DocumentTab.ESTUDIO -> {
+                        if (isGlossaryWorkspace) activeTab = "Quiz"
+                        if (quizState.questions.isEmpty() && !quizState.isLoading) {
+                            onUpdateConfigAndGenerate(selectedCount, selectedDifficulty)
                         }
-                        .padding(top = 6.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Text(
-                        text = tab,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontSize = 13.5.sp,
-                        fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Medium,
-                        color = if (sel) colors.accent else colors.textSecondary,
-                        modifier = Modifier.padding(bottom = 8.dp)
-                    )
-                    Box(
-                        modifier = Modifier
-                            .width(if (sel) 34.dp else 0.dp)
-                            .height(2.5.dp)
-                            .clip(RoundedCornerShape(topStart = 2.dp, topEnd = 2.dp))
-                            .background(if (sel) colors.accent else Color.Transparent)
-                    )
+                    }
+                    else -> onSwitchTab(tab)
                 }
             }
-        }
-        HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
+        )
 
-        when (activeTab) {
-            "Quiz" -> {
-                // Panel de configuración compacta (Cantidad 5/8/10/15 + Progresión Fácil -> Difícil)
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(colors.surfaceElevated)
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text("Preguntas:", style = MaterialTheme.typography.labelSmall, color = colors.textMuted)
-                        listOf(5, 8, 10, 15).forEach { cnt ->
-                            val sel = selectedCount == cnt
-                            StudioChoiceChip("$cnt", sel) { selectedCount = cnt }
-                        }
-                        Spacer(Modifier.width(4.dp))
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(colors.accent)
-                                .clickable(enabled = !quizState.isLoading) {
-                                    onUpdateConfigAndGenerate(selectedCount, selectedDifficulty)
-                                }
-                                .padding(horizontal = 11.dp, vertical = 5.dp)
-                        ) {
-                            Text("Generar", style = MaterialTheme.typography.labelSmall, color = Color.White, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text("Nivel:", style = MaterialTheme.typography.labelSmall, color = colors.textMuted)
-                        QuizDifficulty.entries.forEach { diff ->
-                            StudioChoiceChip(diff.label, selectedDifficulty == diff) {
-                                selectedDifficulty = diff
-                            }
+        if (isGlossaryWorkspace) {
+            GlossaryStudioPane(
+                terms = quizState.glossary,
+                isLoading = quizState.isLoadingGlossary,
+                onGenerate = onGenerateGlossary,
+                onCitationClick = onCitationClick,
+                onAskDocente = onAskDocenteAboutTerm,
+                onSaveToNotes = onSaveTermToNotes
+            )
+        } else {
+            // Sub-pestañas minimalistas de Estudio (NotebookLM Studio completo)
+            val studioSubTabs = remember(quizState.flashcards.size) {
+                listOf(
+                    MinimalTabItem("Quiz", "Quiz"),
+                    MinimalTabItem("Tarjetas", "Tarjetas", quizState.flashcards.size),
+                    MinimalTabItem("Mapa", "Mapa"),
+                    MinimalTabItem("Síntesis", "Síntesis")
+                )
+            }
+            MinimalistTabBar(
+                items = studioSubTabs,
+                selectedId = activeTab,
+                containerColor = colors.background,
+                onSelect = { sub ->
+                    activeTab = sub
+                    when (sub) {
+                        "Tarjetas" -> if (quizState.flashcards.isEmpty() && !quizState.isLoadingFlashcards) onGenerateFlashcards()
+                        "Mapa" -> if (quizState.mindMap == null && !quizState.isLoadingMindMap) onGenerateMindMap()
+                        "Síntesis" -> if (quizState.studyGuideMarkdown.isBlank() && !quizState.isLoadingStudyGuide) {
+                            onSelectAndGenerateArtifact(quizState.selectedArtifactType, false)
                         }
                     }
                 }
-                if (quizState.questions.isNotEmpty()) {
-                    val progress = (answeredCount.toFloat() / quizState.questions.size).coerceIn(0f, 1f)
-                    LinearProgressIndicator(
-                        progress = { progress },
-                        modifier = Modifier.fillMaxWidth().height(2.5.dp),
-                        color = colors.accent,
-                        trackColor = colors.divider
-                    )
-                } else {
-                    HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
-                }
+            )
 
-                when {
-                    quizState.isLoading -> {
-                        Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                CircularProgressIndicator(color = colors.accent)
-                                Spacer(Modifier.height(14.dp))
-                                Text(
-                                    text = "Creando $selectedCount preguntas (${selectedDifficulty.label}) con pistas...",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.textSecondary
-                                )
-                            }
-                        }
-                    }
-
-                    quizState.error != null -> {
-                        Box(modifier = Modifier.weight(1f).fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                Text(quizState.error, style = MaterialTheme.typography.bodyMedium, color = colors.danger)
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(18.dp))
-                                        .background(colors.accent)
-                                        .clickable { onUpdateConfigAndGenerate(selectedCount, selectedDifficulty) }
-                                        .padding(horizontal = 18.dp, vertical = 10.dp)
-                                ) {
-                                    Text("Reintentar", color = Color.White, style = MaterialTheme.typography.labelMedium)
-                                }
-                            }
-                        }
-                    }
-
-                    else -> {
-                        LazyColumn(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            item { Spacer(Modifier.height(4.dp)) }
-                            items(quizState.questions, key = { it.id }) { q ->
-                                QuizQuestionCard(
-                                    q = q,
-                                    selectedIndex = quizState.selectedAnswers[q.id],
-                                    hintRevealed = q.id in quizState.revealedHints,
-                                    onSelect = { idx -> onSelectOption(q.id, idx) },
-                                    onToggleHint = { onToggleHint(q.id) },
-                                    onAskDocente = { onAskDocenteAboutQuestion(q) },
-                                    onCitationClick = onCitationClick
-                                )
-                            }
-                            item { Spacer(Modifier.height(16.dp)) }
-                        }
-
-                        HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
+            when (activeTab) {
+                "Quiz" -> {
+                    // Resumen minimalista de 1 sola línea (se despliega solo si el usuario toca Ajustar)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(colors.surface)
+                    ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .background(colors.surface)
-                                .navigationBarsPadding()
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                .clickable { showQuizConfigExpanded = !showQuizConfigExpanded }
+                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            if (mistakesCount > 0) {
+                            Text(
+                                text = "$selectedCount preguntas · ${selectedDifficulty.label}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.textSecondary
+                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Rounded.Tune, contentDescription = null, tint = colors.accent, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    text = if (showQuizConfigExpanded) "Cerrar" else "Ajustar",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.accent,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                        if (showQuizConfigExpanded) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(colors.surfaceElevated)
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
                                 Row(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clip(RoundedCornerShape(16.dp))
-                                        .background(colors.accentSoft)
-                                        .clickable(onClick = onSaveMistakesToNotes)
-                                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                                    horizontalArrangement = Arrangement.Center,
-                                    verticalAlignment = Alignment.CenterVertically
+                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    Icon(Icons.Rounded.BookmarkAdd, contentDescription = null, tint = colors.accent, modifier = Modifier.size(17.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Guardar $mistakesCount error(es) en .md", style = MaterialTheme.typography.labelMedium, color = colors.accent)
+                                    Text("Cantidad:", style = MaterialTheme.typography.labelSmall, color = colors.textMuted)
+                                    listOf(5, 8, 10, 15).forEach { cnt ->
+                                        StudioChoiceChip("$cnt", selectedCount == cnt) { selectedCount = cnt }
+                                    }
                                 }
-                            } else {
                                 Row(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clip(RoundedCornerShape(16.dp))
-                                        .background(colors.surfaceElevated)
-                                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                                    horizontalArrangement = Arrangement.Center,
-                                    verticalAlignment = Alignment.CenterVertically
+                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    Icon(Icons.Rounded.Quiz, contentDescription = null, tint = colors.textSecondary, modifier = Modifier.size(17.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Progreso: $answeredCount / ${quizState.questions.size}", style = MaterialTheme.typography.labelMedium, color = colors.textSecondary)
+                                    Text("Nivel:", style = MaterialTheme.typography.labelSmall, color = colors.textMuted)
+                                    QuizDifficulty.entries.forEach { diff ->
+                                        StudioChoiceChip(diff.label, selectedDifficulty == diff) { selectedDifficulty = diff }
+                                    }
+                                    Spacer(Modifier.width(4.dp))
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(colors.accent)
+                                            .clickable(enabled = !quizState.isLoading) {
+                                                showQuizConfigExpanded = false
+                                                onUpdateConfigAndGenerate(selectedCount, selectedDifficulty)
+                                            }
+                                            .padding(horizontal = 12.dp, vertical = 5.dp)
+                                    ) {
+                                        Text("Aplicar", style = MaterialTheme.typography.labelSmall, color = Color.White, fontWeight = FontWeight.SemiBold)
+                                    }
                                 }
                             }
+                        }
+                    }
 
+                    if (quizState.questions.isNotEmpty()) {
+                        val progress = (answeredCount.toFloat() / quizState.questions.size).coerceIn(0f, 1f)
+                        LinearProgressIndicator(
+                            progress = { progress },
+                            modifier = Modifier.fillMaxWidth().height(2.dp),
+                            color = colors.accent,
+                            trackColor = colors.divider
+                        )
+                    } else {
+                        HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
+                    }
+
+                    when {
+                        quizState.isLoading -> {
+                            StudioLoadingBox("Creando $selectedCount preguntas (${selectedDifficulty.label}) con pistas...")
+                        }
+                        quizState.error != null -> {
+                            Box(modifier = Modifier.weight(1f).fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    Text(quizState.error, style = MaterialTheme.typography.bodyMedium, color = colors.danger)
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(18.dp))
+                                            .background(colors.accent)
+                                            .clickable { onUpdateConfigAndGenerate(selectedCount, selectedDifficulty) }
+                                            .padding(horizontal = 18.dp, vertical = 10.dp)
+                                    ) {
+                                        Text("Reintentar", color = Color.White, style = MaterialTheme.typography.labelMedium)
+                                    }
+                                }
+                            }
+                        }
+                        else -> {
+                            LazyColumn(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                item { Spacer(Modifier.height(4.dp)) }
+                                items(quizState.questions, key = { it.id }) { q ->
+                                    QuizQuestionCard(
+                                        q = q,
+                                        selectedIndex = quizState.selectedAnswers[q.id],
+                                        hintRevealed = q.id in quizState.revealedHints,
+                                        onSelect = { idx -> onSelectOption(q.id, idx) },
+                                        onToggleHint = { onToggleHint(q.id) },
+                                        onAskDocente = { onAskDocenteAboutQuestion(q) },
+                                        onCitationClick = onCitationClick
+                                    )
+                                }
+                                item { Spacer(Modifier.height(16.dp)) }
+                            }
+
+                            HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
                             Row(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .background(colors.accent)
-                                    .clickable { showFormsSheet = true }
-                                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                    .fillMaxWidth()
+                                    .background(colors.surface)
+                                    .navigationBarsPadding()
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Icon(Icons.Rounded.Description, contentDescription = null, tint = Color.White, modifier = Modifier.size(17.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Google Forms", style = MaterialTheme.typography.labelMedium, color = Color.White)
+                                if (mistakesCount > 0) {
+                                    Row(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(colors.accentSoft)
+                                            .clickable(onClick = onSaveMistakesToNotes)
+                                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                                        horizontalArrangement = Arrangement.Center,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(Icons.Rounded.BookmarkAdd, contentDescription = null, tint = colors.accent, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Guardar $mistakesCount error(es) en .md", style = MaterialTheme.typography.labelMedium, color = colors.accent)
+                                    }
+                                } else {
+                                    Row(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(colors.surfaceElevated)
+                                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                                        horizontalArrangement = Arrangement.Center,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(Icons.Rounded.Quiz, contentDescription = null, tint = colors.textSecondary, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Respondidas: $answeredCount / ${quizState.questions.size}", style = MaterialTheme.typography.labelMedium, color = colors.textSecondary)
+                                    }
+                                }
+
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(colors.accent)
+                                        .clickable { showFormsSheet = true }
+                                        .padding(horizontal = 14.dp, vertical = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(Icons.Rounded.Description, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Forms", style = MaterialTheme.typography.labelMedium, color = Color.White)
+                                }
                             }
                         }
                     }
                 }
-            }
 
-            "Tarjetas" -> {
-                FlashcardsStudioPane(
-                    cards = quizState.flashcards,
-                    isLoading = quizState.isLoadingFlashcards,
-                    onGenerate = onGenerateFlashcards,
-                    onCitationClick = onCitationClick,
-                    onSaveMastered = onSaveFlashcardMastered
-                )
-            }
+                "Tarjetas" -> {
+                    FlashcardsStudioPane(
+                        cards = quizState.flashcards,
+                        masteredIds = quizState.masteredFlashcardIds,
+                        isLoading = quizState.isLoadingFlashcards,
+                        onGenerate = onGenerateFlashcards,
+                        onCitationClick = onCitationClick,
+                        onToggleMastered = onToggleFlashcardMastered,
+                        onSaveMastered = onSaveFlashcardMastered
+                    )
+                }
 
-            else -> {
-                StudyGuideStudioPane(
-                    markdown = quizState.studyGuideMarkdown,
-                    isLoading = quizState.isLoadingStudyGuide,
-                    onGenerate = onGenerateStudyGuide,
-                    onSpeak = { onSpeakStudyGuide(quizState.studyGuideMarkdown) },
-                    onSaveToNotes = onSaveStudyGuideToNotes
-                )
+                "Mapa" -> {
+                    MindMapStudioPane(
+                        mindMap = quizState.mindMap,
+                        isLoading = quizState.isLoadingMindMap,
+                        onGenerate = onGenerateMindMap,
+                        onCitationClick = onCitationClick,
+                        onExploreWithDocente = onAskDocenteAboutBranch
+                    )
+                }
+
+                else -> {
+                    StudyGuideStudioPane(
+                        selectedType = quizState.selectedArtifactType,
+                        markdown = quizState.studyGuideMarkdown,
+                        isLoading = quizState.isLoadingStudyGuide,
+                        onSelectType = { t -> onSelectAndGenerateArtifact(t, false) },
+                        onRegenerate = { onSelectAndGenerateArtifact(quizState.selectedArtifactType, true) },
+                        onSpeak = { onSpeakStudyGuide(quizState.studyGuideMarkdown) },
+                        onSaveToNotes = onSaveStudyGuideToNotes
+                    )
+                }
             }
         }
     }
@@ -486,6 +565,324 @@ fun QuizScreen(
                         Text("Copia el cuestionario en texto limpio y abre un formulario nuevo de Google.", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StudioLoadingBox(label: String) {
+    val colors = LocalCatedraColors.current
+    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            CircularProgressIndicator(color = colors.accent)
+            Spacer(Modifier.height(12.dp))
+            Text(label, style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun GlossaryStudioPane(
+    terms: List<GlossaryTerm>,
+    isLoading: Boolean,
+    onGenerate: () -> Unit,
+    onCitationClick: (String) -> Unit,
+    onAskDocente: (GlossaryTerm) -> Unit,
+    onSaveToNotes: (GlossaryTerm) -> Unit
+) {
+    val colors = LocalCatedraColors.current
+    var query by remember { mutableStateOf("") }
+
+    val filtered = remember(terms, query) {
+        val q = query.trim()
+        if (q.isBlank()) terms
+        else terms.filter {
+            it.term.contains(q, ignoreCase = true) ||
+                it.definitionInDoc.contains(q, ignoreCase = true) ||
+                it.disciplinaryContext.contains(q, ignoreCase = true)
+        }
+    }
+
+    when {
+        isLoading -> StudioLoadingBox("Extrayendo glosario técnico y terminología del documento...")
+        terms.isEmpty() -> {
+            Box(modifier = Modifier.fillMaxSize().padding(28.dp), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Icon(Icons.AutoMirrored.Rounded.MenuBook, contentDescription = null, tint = colors.accent, modifier = Modifier.size(34.dp))
+                    Text("Glosario técnico y precisión terminológica", style = MaterialTheme.typography.titleSmall, color = colors.textPrimary)
+                    Text(
+                        text = "Define cada término clave según el autor en el texto, su significado en la disciplina y con qué conceptos no debe confundirse.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary
+                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(colors.accent)
+                            .clickable(onClick = onGenerate)
+                            .padding(horizontal = 18.dp, vertical = 10.dp)
+                    ) {
+                        Text("Construir Glosario", color = Color.White, style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
+        }
+        else -> {
+            Column(modifier = Modifier.fillMaxSize()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Rounded.Search, contentDescription = null, tint = colors.textMuted, modifier = Modifier.size(18.dp))
+                    TextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        placeholder = { Text("Filtrar término o concepto...", color = colors.textMuted) },
+                        singleLine = true,
+                        colors = TextFieldDefaults.colors(
+                            focusedContainerColor = Color.Transparent,
+                            unfocusedContainerColor = Color.Transparent,
+                            focusedIndicatorColor = Color.Transparent,
+                            unfocusedIndicatorColor = Color.Transparent,
+                            focusedTextColor = colors.textPrimary,
+                            unfocusedTextColor = colors.textPrimary
+                        ),
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    item { Spacer(Modifier.height(4.dp)) }
+                    items(filtered, key = { it.term }) { item ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(colors.surface)
+                                .border(0.6.dp, colors.divider, RoundedCornerShape(14.dp))
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = item.term,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = colors.textPrimary,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (item.citationRef.isNotBlank()) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(colors.citationBg)
+                                            .clickable { onCitationClick(item.citationRef) }
+                                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                                    ) {
+                                        Text("↗ ${item.citationRef}", style = MaterialTheme.typography.labelSmall, color = colors.citationText, fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
+                            }
+                            Text(
+                                text = item.definitionInDoc,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.textPrimary
+                            )
+                            if (item.disciplinaryContext.isNotBlank()) {
+                                Text(
+                                    text = "En la disciplina: ${item.disciplinaryContext}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.textSecondary
+                                )
+                            }
+                            if (item.confusionWarning.isNotBlank()) {
+                                Text(
+                                    text = "Precaución terminológica: ${item.confusionWarning}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.warning
+                                )
+                            }
+                            if (item.relatedTerms.isNotEmpty()) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    item.relatedTerms.forEach { rel ->
+                                        Text(
+                                            text = "#$rel",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.textMuted
+                                        )
+                                    }
+                                }
+                            }
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier = Modifier.padding(top = 2.dp)
+                            ) {
+                                Text(
+                                    text = "Dialogar con Docente",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.accent,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.clickable { onAskDocente(item) }
+                                )
+                                Text(
+                                    text = "Guardar en .md",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.textSecondary,
+                                    modifier = Modifier.clickable { onSaveToNotes(item) }
+                                )
+                            }
+                        }
+                    }
+                    item { Spacer(Modifier.height(16.dp)) }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun MindMapStudioPane(
+    mindMap: MindMapData?,
+    isLoading: Boolean,
+    onGenerate: () -> Unit,
+    onCitationClick: (String) -> Unit,
+    onExploreWithDocente: (MindMapBranch) -> Unit
+) {
+    val colors = LocalCatedraColors.current
+    when {
+        isLoading -> StudioLoadingBox("Construyendo Mapa Conceptual jerárquico...")
+        mindMap == null -> {
+            Box(modifier = Modifier.fillMaxSize().padding(28.dp), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Icon(Icons.Rounded.AccountTree, contentDescription = null, tint = colors.accent, modifier = Modifier.size(34.dp))
+                    Text("Mapa Conceptual Interactivo (Mind Map)", style = MaterialTheme.typography.titleSmall, color = colors.textPrimary)
+                    Text(
+                        text = "Visualiza la tesis central, ejes argumentales y subconceptos. Toca cualquier nodo para explorarlo a fondo con el Docente.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary
+                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(colors.accent)
+                            .clickable(onClick = onGenerate)
+                            .padding(horizontal = 18.dp, vertical = 10.dp)
+                    ) {
+                        Text("Generar Mapa Conceptual", color = Color.White, style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
+        }
+        else -> {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                item {
+                    Spacer(Modifier.height(6.dp))
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(colors.accentSoft)
+                            .border(0.8.dp, colors.accent.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text("NÚCLEO CENTRAL", style = MaterialTheme.typography.labelSmall, color = colors.accent, fontWeight = FontWeight.Bold)
+                        Text(mindMap.centralTopic, style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
+                        if (mindMap.centralThesis.isNotBlank()) {
+                            Text(mindMap.centralThesis, style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+                        }
+                    }
+                }
+                items(mindMap.branches, key = { it.id }) { branch ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(colors.surface)
+                            .border(0.6.dp, colors.divider, RoundedCornerShape(14.dp))
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "├─ ${branch.title}",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = colors.textPrimary,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (branch.citationRef.isNotBlank()) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(colors.citationBg)
+                                        .clickable { onCitationClick(branch.citationRef) }
+                                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                                ) {
+                                    Text("↗ ${branch.citationRef}", style = MaterialTheme.typography.labelSmall, color = colors.citationText, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+                        if (branch.summary.isNotBlank()) {
+                            Text(branch.summary, style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+                        }
+                        if (branch.subconcepts.isNotEmpty()) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                branch.subconcepts.forEach { sub ->
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(colors.surfaceElevated)
+                                            .padding(horizontal = 9.dp, vertical = 4.dp)
+                                    ) {
+                                        Text(sub, style = MaterialTheme.typography.labelSmall, color = colors.textPrimary)
+                                    }
+                                }
+                            }
+                        }
+                        Text(
+                            text = "↗ Explorar esta rama con el Docente",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.accent,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .padding(top = 2.dp)
+                                .clickable { onExploreWithDocente(branch) }
+                        )
+                    }
+                }
+                item { Spacer(Modifier.height(16.dp)) }
             }
         }
     }
@@ -586,20 +983,19 @@ private fun QuizQuestionCard(
         }
         Text(text = q.question, style = MaterialTheme.typography.titleSmall, color = colors.textPrimary, lineHeight = 20.sp)
 
-        // Botón "Ver pista" estilo NotebookLM (antes de responder)
         if (q.hint.isNotBlank()) {
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(10.dp))
                     .background(colors.warning.copy(alpha = 0.12f))
                     .clickable(onClick = onToggleHint)
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(Icons.Rounded.Lightbulb, contentDescription = null, tint = colors.warning, modifier = Modifier.size(15.dp))
-                Spacer(Modifier.width(6.dp))
+                Icon(Icons.Rounded.Lightbulb, contentDescription = null, tint = colors.warning, modifier = Modifier.size(14.dp))
+                Spacer(Modifier.width(5.dp))
                 Text(
-                    text = if (hintRevealed) "Ocultar pista" else "Ver pista (sin revelar respuesta)",
+                    text = if (hintRevealed) "Ocultar pista" else "Ver pista",
                     style = MaterialTheme.typography.labelSmall,
                     color = colors.warning,
                     fontWeight = FontWeight.SemiBold
@@ -677,22 +1073,19 @@ private fun QuizQuestionCard(
                 Text("Sustento en el texto:", style = MaterialTheme.typography.labelSmall, color = colors.success, fontWeight = FontWeight.Bold)
                 Text(q.explanation, style = MaterialTheme.typography.bodySmall, color = colors.textPrimary)
                 if (q.commonMisconception.isNotBlank()) {
-                    Spacer(Modifier.height(3.dp))
-                    Text("Error de comprensión frecuente:", style = MaterialTheme.typography.labelSmall, color = colors.warning, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(2.dp))
+                    Text("Error frecuente:", style = MaterialTheme.typography.labelSmall, color = colors.warning, fontWeight = FontWeight.Bold)
                     Text(q.commonMisconception, style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
                 }
-                Spacer(Modifier.height(4.dp))
                 Row(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(colors.accentSoft)
-                        .clickable(onClick = onAskDocente)
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                        .padding(top = 4.dp)
+                        .clickable(onClick = onAskDocente),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(Icons.AutoMirrored.Rounded.Chat, contentDescription = null, tint = colors.accent, modifier = Modifier.size(14.dp))
                     Spacer(Modifier.width(5.dp))
-                    Text("Conversar esta duda con el Docente", style = MaterialTheme.typography.labelSmall, color = colors.accent)
+                    Text("Conversar esta duda con el Docente", style = MaterialTheme.typography.labelSmall, color = colors.accent, fontWeight = FontWeight.SemiBold)
                 }
             }
         }
@@ -702,27 +1095,28 @@ private fun QuizQuestionCard(
 @Composable
 private fun FlashcardsStudioPane(
     cards: List<FlashcardItem>,
+    masteredIds: Set<Int>,
     isLoading: Boolean,
     onGenerate: () -> Unit,
     onCitationClick: (String) -> Unit,
+    onToggleMastered: (Int) -> Unit,
     onSaveMastered: (FlashcardItem) -> Unit
 ) {
     val colors = LocalCatedraColors.current
-    var cardIndex by remember(cards.size) { mutableIntStateOf(0) }
-    var flipped by remember(cardIndex, cards.size) { mutableStateOf(false) }
-    var showHint by remember(cardIndex, cards.size) { mutableStateOf(false) }
+    var filterMode by remember { mutableStateOf("Todas") } // "Todas", "Repasar", "Dominadas"
+    val visibleCards = remember(cards, masteredIds, filterMode) {
+        when (filterMode) {
+            "Repasar" -> cards.filter { it.id !in masteredIds }
+            "Dominadas" -> cards.filter { it.id in masteredIds }
+            else -> cards
+        }
+    }
+    var cardIndex by remember(visibleCards.size, filterMode) { mutableIntStateOf(0) }
+    var flipped by remember(cardIndex, visibleCards.size) { mutableStateOf(false) }
+    var showHint by remember(cardIndex, visibleCards.size) { mutableStateOf(false) }
 
     when {
-        isLoading -> {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    CircularProgressIndicator(color = colors.accent)
-                    Spacer(Modifier.height(12.dp))
-                    Text("Generando tarjetas de estudio estilo NotebookLM...", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
-                }
-            }
-        }
-
+        isLoading -> StudioLoadingBox("Generando tarjetas de recuerdo activo...")
         cards.isEmpty() -> {
             Box(modifier = Modifier.fillMaxSize().padding(28.dp), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -740,122 +1134,146 @@ private fun FlashcardsStudioPane(
                 }
             }
         }
-
         else -> {
-            val safeIdx = cardIndex.coerceIn(0, cards.lastIndex)
-            val card = cards[safeIdx]
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .navigationBarsPadding()
-                    .padding(18.dp),
-                verticalArrangement = Arrangement.SpaceBetween
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("Tarjeta ${safeIdx + 1} de ${cards.size}", style = MaterialTheme.typography.labelMedium, color = colors.textSecondary)
-                        DifficultyBadge(card.difficultyLabel)
-                    }
-                    if (card.citationRef.isNotBlank()) {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(colors.citationBg)
-                                .clickable { onCitationClick(card.citationRef) }
-                                .padding(horizontal = 8.dp, vertical = 3.dp)
-                        ) {
-                            Text("↗ ${card.citationRef}", style = MaterialTheme.typography.labelSmall, color = colors.citationText, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
-                }
+                // Filtro minimalista estilo NotebookLM (Todas / Por repasar / Dominadas)
+                MinimalistTabBar(
+                    items = listOf(
+                        MinimalTabItem("Todas", "Todas", cards.size),
+                        MinimalTabItem("Repasar", "Por repasar", cards.size - masteredIds.size),
+                        MinimalTabItem("Dominadas", "Dominadas", masteredIds.size)
+                    ),
+                    selectedId = filterMode,
+                    onSelect = { filterMode = it },
+                    containerColor = colors.background
+                )
 
-                // Tarjeta interactiva volteable
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                        .padding(vertical = 18.dp)
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(if (flipped) colors.accentSoft else colors.surfaceElevated)
-                        .border(1.dp, if (flipped) colors.accent else colors.divider, RoundedCornerShape(20.dp))
-                        .clickable { flipped = !flipped }
-                        .padding(22.dp),
-                    verticalArrangement = Arrangement.Center,
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Text(
-                        text = if (flipped) "RESPUESTA" else "PREGUNTA / CONCEPTO",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.accent,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Spacer(Modifier.height(14.dp))
-                    Text(
-                        text = if (flipped) card.back else card.front,
-                        style = MaterialTheme.typography.titleMedium.copy(lineHeight = 24.sp),
-                        color = colors.textPrimary
-                    )
-                    if (!flipped && card.hint.isNotBlank()) {
-                        Spacer(Modifier.height(16.dp))
-                        if (showHint) {
-                            Text(
-                                text = "Pista: ${card.hint}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.warning
-                            )
-                        } else {
-                            Row(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(colors.warning.copy(alpha = 0.14f))
-                                    .clickable { showHint = true }
-                                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(Icons.Rounded.Lightbulb, contentDescription = null, tint = colors.warning, modifier = Modifier.size(15.dp))
-                                Spacer(Modifier.width(5.dp))
-                                Text("Ver pista", style = MaterialTheme.typography.labelSmall, color = colors.warning, fontWeight = FontWeight.SemiBold)
-                            }
-                        }
+                if (visibleCards.isEmpty()) {
+                    Box(modifier = Modifier.fillMaxSize().padding(28.dp), contentAlignment = Alignment.Center) {
+                        Text(
+                            text = if (filterMode == "Repasar") "¡Excelente! Ya marcaste todas las tarjetas como dominadas."
+                            else "Aún no has marcado tarjetas como dominadas.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.textSecondary
+                        )
                     }
-                    Spacer(Modifier.height(20.dp))
-                    Text(
-                        text = if (flipped) "Toca para volver a la pregunta" else "Toca la tarjeta para ver la respuesta",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.textMuted
-                    )
-                }
+                } else {
+                    val safeIdx = cardIndex.coerceIn(0, visibleCards.lastIndex)
+                    val card = visibleCards[safeIdx]
+                    val isMastered = card.id in masteredIds
 
-                // Controles inferiores
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    IconButton(onClick = { if (safeIdx > 0) cardIndex = safeIdx - 1 }, enabled = safeIdx > 0) {
-                        Icon(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, contentDescription = "Anterior", tint = if (safeIdx > 0) colors.textPrimary else colors.textMuted)
-                    }
-                    Row(
+                    Column(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(colors.success.copy(alpha = 0.16f))
-                            .clickable {
-                                onSaveMastered(card)
-                                if (safeIdx < cards.lastIndex) cardIndex = safeIdx + 1
-                            }
-                            .padding(horizontal = 14.dp, vertical = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .fillMaxSize()
+                            .padding(18.dp),
+                        verticalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = colors.success, modifier = Modifier.size(17.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Lo domino (guardar .md)", style = MaterialTheme.typography.labelMedium, color = colors.success)
-                    }
-                    IconButton(onClick = { if (safeIdx < cards.lastIndex) cardIndex = safeIdx + 1 }, enabled = safeIdx < cards.lastIndex) {
-                        Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = "Siguiente", tint = if (safeIdx < cards.lastIndex) colors.textPrimary else colors.textMuted)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text("Tarjeta ${safeIdx + 1} de ${visibleCards.size}", style = MaterialTheme.typography.labelMedium, color = colors.textSecondary)
+                                DifficultyBadge(card.difficultyLabel)
+                            }
+                            if (card.citationRef.isNotBlank()) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(colors.citationBg)
+                                        .clickable { onCitationClick(card.citationRef) }
+                                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                                ) {
+                                    Text("↗ ${card.citationRef}", style = MaterialTheme.typography.labelSmall, color = colors.citationText, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                                .padding(vertical = 16.dp)
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(if (flipped) colors.accentSoft else colors.surfaceElevated)
+                                .border(1.dp, if (flipped) colors.accent else colors.divider, RoundedCornerShape(20.dp))
+                                .clickable { flipped = !flipped }
+                                .padding(22.dp),
+                            verticalArrangement = Arrangement.Center,
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                text = if (flipped) "RESPUESTA" else "CONCEPTO / PREGUNTA",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.accent,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Spacer(Modifier.height(14.dp))
+                            Text(
+                                text = if (flipped) card.back else card.front,
+                                style = MaterialTheme.typography.titleMedium.copy(lineHeight = 24.sp),
+                                color = colors.textPrimary
+                            )
+                            if (!flipped && card.hint.isNotBlank()) {
+                                Spacer(Modifier.height(16.dp))
+                                if (showHint) {
+                                    Text("Pista: ${card.hint}", style = MaterialTheme.typography.bodySmall, color = colors.warning)
+                                } else {
+                                    Text(
+                                        text = "Ver pista",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.warning,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.clickable { showHint = true }
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(20.dp))
+                            Text(
+                                text = if (flipped) "Toca para voltear" else "Toca la tarjeta para revelar",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textMuted
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(onClick = { if (safeIdx > 0) cardIndex = safeIdx - 1 }, enabled = safeIdx > 0) {
+                                Icon(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, contentDescription = "Anterior", tint = if (safeIdx > 0) colors.textPrimary else colors.textMuted)
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(if (isMastered) colors.success.copy(alpha = 0.16f) else colors.surfaceElevated)
+                                        .clickable {
+                                            if (!isMastered) onSaveMastered(card) else onToggleMastered(card.id)
+                                            if (safeIdx < visibleCards.lastIndex) cardIndex = safeIdx + 1
+                                        }
+                                        .padding(horizontal = 13.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = if (isMastered) colors.success else colors.textSecondary, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(5.dp))
+                                    Text(
+                                        text = if (isMastered) "Dominada" else "Lo domino (.md)",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (isMastered) colors.success else colors.textPrimary
+                                    )
+                                }
+                            }
+                            IconButton(onClick = { if (safeIdx < visibleCards.lastIndex) cardIndex = safeIdx + 1 }, enabled = safeIdx < visibleCards.lastIndex) {
+                                Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = "Siguiente", tint = if (safeIdx < visibleCards.lastIndex) colors.textPrimary else colors.textMuted)
+                            }
+                        }
                     }
                 }
             }
@@ -865,44 +1283,45 @@ private fun FlashcardsStudioPane(
 
 @Composable
 private fun StudyGuideStudioPane(
+    selectedType: StudioArtifactType,
     markdown: String,
     isLoading: Boolean,
-    onGenerate: () -> Unit,
+    onSelectType: (StudioArtifactType) -> Unit,
+    onRegenerate: () -> Unit,
     onSpeak: () -> Unit,
     onSaveToNotes: () -> Unit
 ) {
     val colors = LocalCatedraColors.current
-    when {
-        isLoading -> {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    CircularProgressIndicator(color = colors.accent)
-                    Spacer(Modifier.height(12.dp))
-                    Text("Elaborando Guía de Estudio estilo NotebookLM...", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
-                }
-            }
-        }
 
-        markdown.isBlank() -> {
-            Box(modifier = Modifier.fillMaxSize().padding(28.dp), contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = colors.accent, modifier = Modifier.size(36.dp))
-                    Text("Guía de Estudio: Mapa de ideas, Glosario citado y Preguntas de ensayo", style = MaterialTheme.typography.titleSmall, color = colors.textPrimary)
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(colors.accent)
-                            .clickable(onClick = onGenerate)
-                            .padding(horizontal = 18.dp, vertical = 10.dp)
-                    ) {
-                        Text("Generar Guía de Estudio", color = Color.White, style = MaterialTheme.typography.labelMedium)
+    Column(modifier = Modifier.fillMaxSize()) {
+        // Selector minimalista de los 5 artefactos de síntesis de NotebookLM
+        MinimalistTabBar(
+            items = StudioArtifactType.entries.map { MinimalTabItem(it, it.shortLabel) },
+            selectedId = selectedType,
+            onSelect = onSelectType,
+            containerColor = colors.background
+        )
+
+        when {
+            isLoading -> StudioLoadingBox("Elaborando ${selectedType.fullTitle}...")
+            markdown.isBlank() -> {
+                Box(modifier = Modifier.fillMaxSize().padding(28.dp), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = colors.accent, modifier = Modifier.size(34.dp))
+                        Text(selectedType.fullTitle, style = MaterialTheme.typography.titleSmall, color = colors.textPrimary)
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(colors.accent)
+                                .clickable(onClick = onRegenerate)
+                                .padding(horizontal = 18.dp, vertical = 10.dp)
+                        ) {
+                            Text("Generar ${selectedType.shortLabel}", color = Color.White, style = MaterialTheme.typography.labelMedium)
+                        }
                     }
                 }
             }
-        }
-
-        else -> {
-            Column(modifier = Modifier.fillMaxSize()) {
+            else -> {
                 Column(
                     modifier = Modifier
                         .weight(1f)
@@ -917,34 +1336,34 @@ private fun StudyGuideStudioPane(
                         .fillMaxWidth()
                         .background(colors.surface)
                         .navigationBarsPadding()
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                        .padding(horizontal = 14.dp, vertical = 9.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Row(
                         modifier = Modifier
                             .weight(1f)
-                            .clip(RoundedCornerShape(16.dp))
+                            .clip(RoundedCornerShape(14.dp))
                             .background(colors.surfaceElevated)
                             .clickable(onClick = onSpeak)
-                            .padding(vertical = 10.dp),
+                            .padding(vertical = 9.dp),
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.AutoMirrored.Rounded.VolumeUp, contentDescription = null, tint = colors.accent, modifier = Modifier.size(18.dp))
+                        Icon(Icons.AutoMirrored.Rounded.VolumeUp, contentDescription = null, tint = colors.accent, modifier = Modifier.size(17.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Escuchar Guía", style = MaterialTheme.typography.labelMedium, color = colors.textPrimary)
+                        Text("Escuchar", style = MaterialTheme.typography.labelMedium, color = colors.textPrimary)
                     }
                     Row(
                         modifier = Modifier
                             .weight(1f)
-                            .clip(RoundedCornerShape(16.dp))
+                            .clip(RoundedCornerShape(14.dp))
                             .background(colors.accent)
                             .clickable(onClick = onSaveToNotes)
-                            .padding(vertical = 10.dp),
+                            .padding(vertical = 9.dp),
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Rounded.BookmarkAdd, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Rounded.BookmarkAdd, contentDescription = null, tint = Color.White, modifier = Modifier.size(17.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("Guardar en .md", style = MaterialTheme.typography.labelMedium, color = Color.White)
                     }

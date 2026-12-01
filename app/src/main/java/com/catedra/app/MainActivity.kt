@@ -39,6 +39,7 @@ import com.catedra.app.data.local.WhatsAppDocsScanner
 import com.catedra.app.media.VoiceTarget
 import com.catedra.app.ui.CatedraScreen
 import com.catedra.app.ui.CatedraViewModel
+import com.catedra.app.ui.DocumentTab
 import com.catedra.app.ui.screens.ChatScreen
 import com.catedra.app.ui.screens.DocumentReaderScreen
 import com.catedra.app.ui.screens.DriveBrowserScreen
@@ -330,10 +331,12 @@ private fun CatedraRoot(viewModel: CatedraViewModel) {
                             ttsState = ttsState,
                             voiceState = voiceState,
                             onBack = { viewModel.navigateBack() },
-                            onOpenReader = { viewModel.navigateTo(CatedraScreen.Reader(screen.documentId, 0)) },
+                            onSwitchTab = viewModel::switchDocumentTab,
+                            onOpenReader = { viewModel.switchDocumentTab(DocumentTab.LECTOR) },
                             onOpenReaderAtCitation = viewModel::openReaderAtCitation,
-                            onOpenNotes = { viewModel.navigateTo(CatedraScreen.Notes(screen.documentId)) },
                             onSendMessage = { txt -> viewModel.sendChatMessage(txt) },
+                            onToggleApa7Enrichment = viewModel::toggleEnrichWithFormalApa7,
+                            onOpenWebUrl = { url -> openInCustomTab(context, url) },
                             onStartVoiceChat = {
                                 runWithMicPermission {
                                     viewModel.startVoiceDictation(VoiceTarget.CHAT)
@@ -349,7 +352,6 @@ private fun CatedraRoot(viewModel: CatedraViewModel) {
                             onSpeakMessage = { txt -> viewModel.voiceManager.speakSingleMessage(txt) },
                             onSaveMessageToNotes = { msg -> viewModel.saveMessageSnippetToNotes(msg) },
                             onDistillNotes = viewModel::distillConversationIntoCompactNotes,
-                            onOpenQuiz = { viewModel.navigateTo(CatedraScreen.Quiz(screen.documentId)) },
                             onPlayAudioOverview = {
                                 uiState.activeDocument?.let { viewModel.generateAndPlayAudioOverview(it) }
                             },
@@ -370,6 +372,7 @@ private fun CatedraRoot(viewModel: CatedraViewModel) {
                             uiState = uiState,
                             ttsState = ttsState,
                             onBack = { viewModel.navigateBack() },
+                            onSwitchTab = viewModel::switchDocumentTab,
                             onJumpToSection = { idx -> viewModel.jumpReaderToSection(idx, syncTtsIfReading = true) },
                             onStepSection = viewModel::skipTtsAndReaderSection,
                             onReadAloudFromHere = viewModel::startReadingActiveDocumentAloud,
@@ -402,6 +405,7 @@ private fun CatedraRoot(viewModel: CatedraViewModel) {
                             voiceState = voiceState,
                             markdownPreview = mdPreview,
                             onBack = { viewModel.navigateBack() },
+                            onSwitchTab = viewModel::switchDocumentTab,
                             onAddNote = viewModel::addManualNote,
                             onDeleteNote = viewModel::deleteNote,
                             onDistillFromChat = viewModel::distillConversationIntoCompactNotes,
@@ -446,7 +450,10 @@ private fun CatedraRoot(viewModel: CatedraViewModel) {
                     is CatedraScreen.Quiz -> {
                         QuizScreen(
                             quizState = uiState.quizState,
+                            initialSubTab = screen.initialSubTab,
+                            noteCount = uiState.activeNotes.size,
                             onBack = { viewModel.navigateBack() },
+                            onSwitchTab = viewModel::switchDocumentTab,
                             onUpdateConfigAndGenerate = { count, diff ->
                                 viewModel.generateQuizForActiveDocument(count, diff)
                             },
@@ -456,8 +463,14 @@ private fun CatedraRoot(viewModel: CatedraViewModel) {
                             onCitationClick = viewModel::openReaderAtCitation,
                             onSaveMistakesToNotes = viewModel::saveQuizMistakesToNotes,
                             onGenerateFlashcards = viewModel::generateFlashcardsForActiveDocument,
+                            onToggleFlashcardMastered = viewModel::toggleFlashcardMastered,
                             onSaveFlashcardMastered = viewModel::saveFlashcardMasteredToNotes,
-                            onGenerateStudyGuide = viewModel::generateStudyGuideForActiveDocument,
+                            onGenerateGlossary = viewModel::generateGlossaryForActiveDocument,
+                            onAskDocenteAboutTerm = viewModel::askDocenteAboutGlossaryTerm,
+                            onSaveTermToNotes = viewModel::saveGlossaryTermToNotes,
+                            onGenerateMindMap = viewModel::generateMindMapForActiveDocument,
+                            onAskDocenteAboutBranch = viewModel::askDocenteAboutMindMapBranch,
+                            onSelectAndGenerateArtifact = viewModel::generateStudioArtifactForActiveDocument,
                             onSpeakStudyGuide = { txt -> viewModel.voiceManager.speakSingleMessage(txt) },
                             onSaveStudyGuideToNotes = viewModel::saveStudyGuideToNotes,
                             onBuildFormsAppsScript = viewModel::buildGoogleFormsAppsScript,
@@ -473,7 +486,7 @@ private fun CatedraRoot(viewModel: CatedraViewModel) {
                             onOpenUrl = { url -> openInCustomTab(context, url) },
                             onBuildNotebookLmBundle = viewModel::buildNotebookLmBundle,
                             onUploadNotebookLmToDrive = viewModel::uploadNotebookLmBundleToDrive,
-                            onPlayAudioOverview = viewModel::generateAndPlayAudioOverview,
+                            onPlayAudioOverview = { doc, style -> viewModel.generateAndPlayAudioOverview(doc, style) },
                             onLaunchQuizForDocument = { doc -> viewModel.navigateTo(CatedraScreen.Quiz(doc.id)) },
                             onOpenDriveForForms = { viewModel.navigateTo(CatedraScreen.Drive) },
                             onSearchGoogleScholar = { q -> openInCustomTab(context, viewModel.buildGoogleScholarUrl(q)) },

@@ -71,6 +71,8 @@ import com.catedra.app.data.model.DocType
 import com.catedra.app.data.model.NoteCategory
 import com.catedra.app.media.TtsUiState
 import com.catedra.app.ui.CatedraUiState
+import com.catedra.app.ui.DocumentTab
+import com.catedra.app.ui.components.DocumentWorkspaceTabs
 import com.catedra.app.ui.components.TtsMiniPlayerBar
 import com.catedra.app.ui.theme.LocalCatedraColors
 
@@ -80,6 +82,7 @@ fun DocumentReaderScreen(
     uiState: CatedraUiState,
     ttsState: TtsUiState,
     onBack: () -> Unit,
+    onSwitchTab: (DocumentTab) -> Unit,
     onJumpToSection: (Int) -> Unit,
     onStepSection: (Int) -> Unit,
     onReadAloudFromHere: (Int) -> Unit,
@@ -214,7 +217,14 @@ fun DocumentReaderScreen(
                 Icon(Icons.AutoMirrored.Rounded.FormatListBulleted, contentDescription = "Índice", tint = colors.textSecondary, modifier = Modifier.size(20.dp))
             }
         }
-        HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
+
+        // Pestañas minimalistas unificadas del documento
+        DocumentWorkspaceTabs(
+            activeTab = DocumentTab.LECTOR,
+            glossaryCount = uiState.activeGlossary.size,
+            noteCount = uiState.activeNotes.size,
+            onSelectTab = onSwitchTab
+        )
 
         TtsMiniPlayerBar(
             ttsState = ttsState,
@@ -328,63 +338,21 @@ fun DocumentReaderScreen(
 
         HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
 
-        // Barra inferior compacta de lectura y acciones con el Docente
-        Column(
+        // Barra inferior minimalista de acciones con el Docente (sin duplicar flechas < > que ya van arriba)
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(colors.surface)
                 .navigationBarsPadding()
-                .padding(horizontal = 10.dp, vertical = 8.dp)
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly
         ) {
-            if (sections.size > 1) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    IconButton(
-                        onClick = { onStepSection(-1) },
-                        enabled = curIdx > 0,
-                        modifier = Modifier.size(34.dp)
-                    ) {
-                        Icon(
-                            Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
-                            contentDescription = "Anterior",
-                            tint = if (curIdx > 0) colors.textPrimary else colors.textMuted
-                        )
-                    }
-                    Text(
-                        text = "${currentSection?.label ?: ""}  (${curIdx + 1}/${sections.size})",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = colors.textSecondary,
-                        modifier = Modifier.clickable { showTocSheet = true }
-                    )
-                    IconButton(
-                        onClick = { onStepSection(1) },
-                        enabled = curIdx < sections.lastIndex,
-                        modifier = Modifier.size(34.dp)
-                    ) {
-                        Icon(
-                            Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                            contentDescription = "Siguiente",
-                            tint = if (curIdx < sections.lastIndex) colors.textPrimary else colors.textMuted
-                        )
-                    }
-                }
-                Spacer(Modifier.height(4.dp))
+            ReaderActionPill(Icons.AutoMirrored.Rounded.VolumeUp, "Escuchar") { onReadAloudFromHere(curIdx) }
+            if (supportsVisual) {
+                ReaderActionPill(Icons.Rounded.Visibility, "Ver con IA") { onAskTeacherPage(true) }
             }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceEvenly
-            ) {
-                ReaderActionPill(Icons.AutoMirrored.Rounded.VolumeUp, "Escuchar") { onReadAloudFromHere(curIdx) }
-                if (supportsVisual) {
-                    ReaderActionPill(Icons.Rounded.Visibility, "Ver con IA") { onAskTeacherPage(true) }
-                }
-                ReaderActionPill(Icons.AutoMirrored.Rounded.Chat, "Preguntar") { onAskTeacherPage(false) }
-                ReaderActionPill(Icons.AutoMirrored.Rounded.NoteAdd, "+ Nota") { showQuickNoteDialog = true }
-            }
+            ReaderActionPill(Icons.AutoMirrored.Rounded.Chat, "Preguntar") { onAskTeacherPage(false) }
+            ReaderActionPill(Icons.AutoMirrored.Rounded.NoteAdd, "+ Nota") { showQuickNoteDialog = true }
         }
     }
 

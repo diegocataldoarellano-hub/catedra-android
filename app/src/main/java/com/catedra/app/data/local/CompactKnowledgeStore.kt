@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
 import com.catedra.app.data.model.DocSection
+import com.catedra.app.data.model.GlossaryTerm
 import com.catedra.app.data.model.NoteCategory
 import com.catedra.app.data.model.StorageStats
 import com.catedra.app.data.model.StudyDocument
@@ -80,6 +81,58 @@ class CompactKnowledgeStore(private val context: Context) {
 
     fun getCompressedIndexSizeBytes(documentId: String): Long {
         return File(indexDir, "$documentId.sections.gz").takeIf { it.exists() }?.length() ?: 0L
+    }
+
+    fun saveGlossary(documentId: String, glossary: List<GlossaryTerm>) {
+        if (glossary.isEmpty()) return
+        val arr = JSONArray()
+        for (g in glossary) {
+            arr.put(
+                JSONObject().apply {
+                    put("t", g.term)
+                    put("d", g.definitionInDoc)
+                    put("ctx", g.disciplinaryContext)
+                    put("w", g.confusionWarning)
+                    put("rel", JSONArray(g.relatedTerms))
+                    put("c", g.citationRef)
+                }
+            )
+        }
+        File(indexDir, "$documentId.glossary.json").writeText(arr.toString(), Charsets.UTF_8)
+    }
+
+    fun loadGlossary(documentId: String): List<GlossaryTerm> {
+        val f = File(indexDir, "$documentId.glossary.json")
+        if (!f.exists()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(f.readText(Charsets.UTF_8))
+            val out = ArrayList<GlossaryTerm>(arr.length())
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                val relArr = o.optJSONArray("rel")
+                val rel = mutableListOf<String>()
+                if (relArr != null) {
+                    for (k in 0 until relArr.length()) {
+                        val s = relArr.optString(k, "").trim()
+                        if (s.isNotBlank()) rel.add(s)
+                    }
+                }
+                val term = o.optString("t", "").trim()
+                if (term.isNotBlank()) {
+                    out.add(
+                        GlossaryTerm(
+                            term = term,
+                            definitionInDoc = o.optString("d", ""),
+                            disciplinaryContext = o.optString("ctx", ""),
+                            confusionWarning = o.optString("w", ""),
+                            relatedTerms = rel,
+                            citationRef = o.optString("c", "")
+                        )
+                    )
+                }
+            }
+            out
+        }.getOrDefault(emptyList())
     }
 
     fun noteFileFor(doc: StudyDocument): File {
@@ -186,6 +239,7 @@ class CompactKnowledgeStore(private val context: Context) {
 
     fun deleteDocumentFiles(doc: StudyDocument) {
         File(indexDir, "${doc.id}.sections.gz").delete()
+        File(indexDir, "${doc.id}.glossary.json").delete()
         noteFileFor(doc).delete()
         doc.localCachedPath?.let { path ->
             val f = File(path)
