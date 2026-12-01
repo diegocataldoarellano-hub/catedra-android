@@ -393,16 +393,19 @@ class DocenteAiEngine {
             val clean = sourceText.trim().take(6000)
             require(clean.isNotBlank()) { "No hay texto para traducir en esta sección." }
             if (settings.nvidiaApiKey.isNotBlank()) {
-                val prompt = "Translate the following academic study text faithfully into natural Spanish, preserving technical terms and structure:\n\n$clean"
-                return@runCatching callOpenAiCompatible(
-                    baseUrl = NVIDIA_BASE_URL,
-                    apiKey = settings.nvidiaApiKey,
-                    model = NVIDIA_TRANSLATE_MODEL,
-                    systemPrompt = "",
-                    history = emptyList(),
-                    userPrompt = prompt,
-                    imageBase64 = null
-                ).first
+                val prompt = "Translate the following academic study text faithfully into natural Spanish, preserving technical terms (with key original terms in parentheses when helpful for precision) and structure:\n\n$clean"
+                val rivaResult = runCatching {
+                    callOpenAiCompatible(
+                        baseUrl = NVIDIA_BASE_URL,
+                        apiKey = settings.nvidiaApiKey,
+                        model = NVIDIA_TRANSLATE_MODEL,
+                        systemPrompt = "",
+                        history = emptyList(),
+                        userPrompt = prompt,
+                        imageBase64 = null
+                    ).first
+                }.getOrNull()
+                if (!rivaResult.isNullOrBlank()) return@runCatching rivaResult
             }
             val active = resolveEffectiveProvider(settings)
             callSimpleCompletion(
